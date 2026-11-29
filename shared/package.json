@@ -1,0 +1,12 @@
+{
+  "name": "@fieldvisit/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./contracts.d.ts",
+  "exports": {
+    ".": {
+      "types": "./contracts.d.ts"
+    }
+  }
+}
