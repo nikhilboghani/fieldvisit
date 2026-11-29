@@ -5,6 +5,11 @@ data/
 .env.*
 !.env.example
 *.log
+*.local
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
 
 .wrangler/
 server/src/generated/prisma/
