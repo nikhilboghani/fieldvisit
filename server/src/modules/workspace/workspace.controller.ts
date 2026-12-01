@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import { currentUser, int } from "../../http.js";
 import * as workspace from "./workspace.service.js";
+import { updatePermissions, updateSettings } from "./settings.service.js";
 
 export const snapshot: RequestHandler = async (req, res) => {
   res.json(await workspace.snapshot(currentUser(req)));
@@ -14,7 +15,10 @@ export const renew: RequestHandler = async (req, res) => {
   );
 };
 export const settings: RequestHandler = async (req, res) => {
-  res.json(await workspace.settings(currentUser(req), req.body));
+  res.json(await updateSettings(currentUser(req), req.body));
+};
+export const permissions: RequestHandler = async (req, res) => {
+  res.json(await updatePermissions(currentUser(req), req.params.role, req.body));
 };
 export const changeMember: RequestHandler = async (req, res) => {
   res.json(

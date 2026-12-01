@@ -8,6 +8,7 @@ interface SignInIntent {
 }
 const redirectUrl = new URL("/", location.origin);
 const storageKey = "fieldvisit.sign-in";
+const returnKey = "fieldvisit.sign-in-return";
 const invitationKey = "fieldvisit.invitation";
 const oauthStorageKey = "fieldvisit.oauth";
 const url = new URL(location.href);
@@ -35,12 +36,20 @@ const supabase =
     : null;
 
 export const authConfigured = Boolean(supabase);
-const hasCallback =
-  url.searchParams.has("code") || url.searchParams.has("error");
+export const hasOAuthCallback =
+  url.pathname === redirectUrl.pathname && (url.searchParams.has("code") || url.searchParams.has("error"));
 
-export async function beginGoogle(intent: SignInIntent = {}) {
+export function takeSignInReturn() {
+  const target = sessionStorage.getItem(returnKey);
+  sessionStorage.removeItem(returnKey);
+  return target;
+}
+
+export async function beginGoogle(intent: SignInIntent = {}, returnTo?: string) {
   if (!supabase) throw new Error("Supabase sign-in is not configured.");
   sessionStorage.setItem(storageKey, JSON.stringify(intent));
+  if (returnTo) sessionStorage.setItem(returnKey, returnTo);
+  else sessionStorage.removeItem(returnKey);
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
@@ -50,11 +59,12 @@ export async function beginGoogle(intent: SignInIntent = {}) {
   });
   if (error) {
     sessionStorage.removeItem(storageKey);
+    sessionStorage.removeItem(returnKey);
     throw error;
   }
 }
 export async function finishGoogle() {
-  if (!hasCallback) return;
+  if (!hasOAuthCallback) return;
   try {
     if (url.searchParams.has("error")) {
       throw new Error(
@@ -85,7 +95,6 @@ export async function finishGoogle() {
     }
   } finally {
     sessionStorage.removeItem(storageKey);
-    history.replaceState(null, "", redirectUrl);
   }
 }
 

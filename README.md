@@ -49,7 +49,7 @@ Run `npm run seed:admin` from the repository root. An already linked FieldVisit 
 
 - `web/` owns the React source, Vite config, Cloudflare proxy, and frontend environment. Its build output is `web/dist/`.
 - `server/` owns the Express API, PostgreSQL migrations, and integration tests. API modules separate routes, controllers, business logic, and Prisma repositories. Its build output is `server/dist/`.
-- `shared/` contains the type-only `@fieldvisit/contracts` workspace.
+- `shared/` contains the API contracts and phone validation used by the web and server workspaces.
 - The root npm workspace coordinates installs and commands with one lockfile.
 
 Run `npm run dev` at the root to start the frontend on port 5173 and the API on port 3001. Use `npm run dev:web` or `npm run dev:api` to start either app individually.
@@ -80,4 +80,38 @@ Use `npm run build --workspace @fieldvisit/web` or `npm run build --workspace @f
 
 ## Web milestone
 
-The manager workspace covers company setup, team invitations, branches, employee and customer directories, customer locations, visit types, scheduling and recurring assignments, visit changes and activity history, follow-ups, dashboard, calendar, and CSV reporting. Technician capture, offline sync, evidence and customer acknowledgements, billing, and the remaining commercial-release workflows in [the PRD](prd.md) are later work.
+The manager workspace covers company setup, team invitations, branches, employee and customer directories, customer locations, visit types, scheduling and recurring assignments, visit changes and activity history, follow-ups, dashboard, calendar, and CSV reporting.
+
+### Field employee access
+
+Apply the technician access migration before running the updated API. In **Employees > Add employee**, enter an email address and select **Create a sign-in invitation** to get a link when you save. For an existing employee, open **Settings > Team access > Invite team member** and select **Field employee**. Share the invitation link with the employee. After accepting it with the listed email address, they can open **My visits** to see their assignments by date, including the location, instructions, and checklist.
+
+### Run a visit from scheduling to approval
+
+1. In **Employees**, invite a field employee. If you run visits yourself, select **Add myself** in the employee form to use your existing workspace sign-in.
+2. Create a customer and active site with latitude, longitude, and geofence radius. Create a visit type with default priority, instructions, and a checklist, then assign a visit from **Visits**. Each visit keeps the checklist it was scheduled with.
+3. In **My visits**, the field employee opens the assignment, allows GPS, checks in, and can record when work starts. If GPS cannot verify the reading, they can record a reason for manager review. Checkout records a second location reading. Checklist answers and notes can be restored in the same browser tab if saving is interrupted.
+4. The employee selects an outcome, adds work notes, records the confirming customer’s name or a reason confirmation was unavailable, and submits. Visit types can require a photo or a captured customer signature. Successful visits require the configured mandatory checklist answers. Record actual readings, including values outside the expected range. Those values appear in the review and exception report. Outcomes other than successful completion require a reason. A technician can suggest a follow-up action and due date for the manager to confirm. Photos accept JPEG, PNG, and WebP up to 5 MB each, with up to eight photos per visit. Photo and signature access follows the visit’s permissions.
+5. In **Visits**, select **Needs review** to inspect the record and approve, reject, request a correction, or flag it for investigation. The employee sees the decision in **My visits**. A correction can be resubmitted with the existing GPS records. Approved visits are locked. For a scheduled visit that never began, select **Mark missed** after the visit window ends. Rescheduling it creates a replacement and preserves the original history.
+
+The application owner uses **Platform admin** to browse companies, accounts, directory records, and visit history across workspaces. Opening a customer workspace or its visit records writes an audit entry. Company owners and managers continue to use their own workspace views.
+
+Use **Customers > Import customers** to download a CSV template, select a branch, and preview up to 100 customers. Resolve the listed row errors before confirming. Imports accept customer codes, categories, and site details. A customer code must be unique within the workspace. For rows without codes, the import checks for existing customer names in the selected branch.
+
+Employee and branch codes can match records in another system. Assigned technicians can see the site’s on-site contact, arrival instructions, and operating hours, plus the branch dispatch contact. Mark a site inactive to stop new bookings and reschedules at that site. Use a work order or ticket reference on the visit to find it by that reference and include it in CSV exports.
+
+The notification bell shows assignments, scheduling changes, submissions, and review decisions. The Visits and My visits pages fetch results in database pages. Reports export the entire filtered result, including records on later pages.
+
+Offline GPS and evidence sync, SMS and OTP flows, automated reminders, payment subscriptions, organization data retention controls, and the remaining commercial-release requirements in [the PRD](prd.md) are later work.
+
+### Workflow review against the PRD
+
+| Area | Current workflow | Remaining |
+| --- | --- | --- |
+| Company onboarding, accounts, branches | Workspace and branch setup, invitations, verified sign-in, branch-scoped access, branch dispatch contacts | Company-wide operating defaults and multiple branch assignments per employee |
+| Employees | Employee codes, branch, designation, contacts, invitations, access state, assigned visits and performance reports | Reporting-manager links and a dedicated employee history view |
+| Customers and locations | Customer codes and categories, multi-site history, CSV preview, GPS coordinates, operating-hours guidance, inactive sites | Spreadsheet import and enforcement of structured booking hours |
+| Visit types, scheduling, and calendar | Default priority and instructions, required or optional checks, yes/no, text and numeric readings, conditional questions, recurring visits, work order references, conflict checks | Per-question evidence, selection lists, and configurable arrival windows |
+| Field visits and evidence | GPS and exceptions, separate work start, actual readings, photos, signatures, outcome reasons and follow-up requests | Full offline execution and synchronization, OTP acknowledgement |
+| Review, exceptions, and follow-ups | Review queue, correction history, out-of-range flags, missed visit handling, technician-to-manager handoff | Automated missed-visit handling and assignment of follow-up work |
+| Reports, notifications, and platform | Category and exception filters, CSV, in-app updates, cross-workspace admin audit | Scheduled reminders, notification preferences, map view, billing and retention controls |

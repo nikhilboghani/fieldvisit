@@ -1,15 +1,27 @@
-import type { SessionUser, Visit } from "@fieldvisit/contracts";
+import type { SessionUser, VisitReportRow, Workspace } from "@fieldvisit/contracts";
+
+export function availableBranches(data: Workspace) {
+  return data.branches.length || data.user.branch_id === null
+    ? data.branches
+    : [{ id: data.user.branch_id, name: "Assigned branch" }];
+}
+
+export class ApiError extends Error {
+  constructor(message: string, public fields?: Record<string, string>) {
+    super(message);
+  }
+}
 
 export async function api<T = unknown>(
   path: string,
   method = "GET",
-  body?: Record<string, unknown>,
+  body?: Record<string, unknown> | Blob,
 ): Promise<T> {
   const response = await fetch("/api" + path, {
     method,
     ...(method !== "GET" && {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
+      headers: { "Content-Type": body instanceof Blob ? body.type : "application/json" },
+      body: body instanceof Blob ? body : JSON.stringify(body || {}),
     }),
   });
   const data = await response.json().catch(() => null);
@@ -24,7 +36,7 @@ export async function api<T = unknown>(
     ) {
       window.dispatchEvent(new Event("fieldvisit:session-ended"));
     }
-    throw new Error(data.error || "Unable to complete the request.");
+    throw new ApiError(data.error || "Unable to complete the request.", data.fields);
   }
   return data;
 }
@@ -101,7 +113,7 @@ export function isoFromLocal(value: string, user: SessionUser) {
   }
   throw new Error("That time is unavailable in your workspace time zone.");
 }
-export function downloadVisits(rows: Visit[], user: SessionUser) {
+export function downloadVisits(rows: VisitReportRow[], user: SessionUser) {
   const csvCell = (value: unknown) => {
     const raw = String(value ?? "");
     const safe =
@@ -120,6 +132,8 @@ export function downloadVisits(rows: Visit[], user: SessionUser) {
     "Outcome",
     "Verification",
     "Review",
+    "Work order reference",
+    "Checklist exception",
   ];
   const data = rows.map((v) => [
     v.id,
@@ -133,6 +147,8 @@ export function downloadVisits(rows: Visit[], user: SessionUser) {
     v.outcome,
     v.verification,
     v.review,
+    v.work_order_reference,
+    v.checklist_exception ? "Yes" : "No",
   ]);
   const url = URL.createObjectURL(
     new Blob(

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { Building2, MapPin, Plus, Users, Workflow } from "lucide-react";
+import { Building2, Eye, MapPin, Pencil, Plus, Upload, Users, Workflow } from "lucide-react";
 import type { Workspace } from "@fieldvisit/contracts";
+import { hasField, hasSection } from "@fieldvisit/contracts/permissions";
 import { pageLabels, type Open, type VisitLink } from "../../app/navigation";
-import { Header, SearchBox } from "../../components/layout";
+import { Header, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, useLocalPage } from "../../components/pagination";
 import { Badge, Empty, VisitTable } from "../../dashboard";
 import type { Editable } from "../../forms";
-import { initials } from "../../lib";
+import { availableBranches, initials } from "../../lib";
+import { ImportCustomers } from "./import-customers";
 
 export const entityPages = {
   customers: {
@@ -31,14 +34,17 @@ export function Directory({
   data,
   open,
   onVisit,
+  refresh,
 }: {
   kind: keyof typeof entityPages;
   data: Workspace;
   open: Open;
   onVisit: VisitLink;
+  refresh: () => Promise<unknown>;
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const [importing, setImporting] = useState(false);
   const definition = entityPages[kind];
   const items: (Editable & { id: number; name: string })[] = data[kind].filter(
     (item) =>
@@ -50,20 +56,26 @@ export function Directory({
   );
   const customer =
     kind === "customers" && data.customers.find((item) => item.id === selected);
-  const canWrite =
-    kind === "customers"
-      ? data.user.role !== "viewer"
-      : data.user.role === "owner";
+  const page = useLocalPage(items, query);
+  const locations = useLocalPage(data.locations.filter((row) => row.customer_id === selected), String(selected));
+  const canAdd = hasSection(data.user, kind, "add");
+  const canEdit = hasSection(data.user, kind, "edit");
+  const canImport = kind === "customers" && hasSection(data.user, "customers", "import");
+  const hasActions = kind === "customers" || canEdit;
   return (
     <>
       <Header title={pageLabels[kind]} description={definition.description}>
-        {canWrite && (
+        {canImport && <button className="secondary" onClick={() => setImporting(true)}>
+          <Upload size={16} aria-hidden="true" /> Import customers
+        </button>}
+        {canAdd && (
           <button className="primary" onClick={() => open(kind)}>
             <Plus size={17} />
             Add {definition.name.toLowerCase()}
           </button>
         )}
       </Header>
+      {importing && canImport && <ImportCustomers branches={availableBranches(data)} close={() => setImporting(false)} refresh={refresh} />}
       <section className="panel">
         <div className="filters">
           <SearchBox
@@ -102,11 +114,11 @@ export function Directory({
                       <th>Status</th>
                     </>
                   )}
-                  <th aria-label="Actions" />
+                  {hasActions && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => (
+                {page.items.map((item) => (
                   <tr key={item.id}>
                     <td>
                       <div className="person">
@@ -126,6 +138,10 @@ export function Directory({
                           )}
                           {item.email && (
                             <span className="cell-sub">{item.email}</span>
+                          )}
+                          {kind === "employees" && item.employee_code && <span className="cell-sub">{item.employee_code}</span>}
+                          {kind === "customers" && (item.customer_code || item.category) && (
+                            <span className="cell-sub">{[item.customer_code, item.category].filter(Boolean).join(" · ")}</span>
                           )}
                         </div>
                       </div>
@@ -157,32 +173,24 @@ export function Directory({
                         </td>
                       </>
                     )}
-                    <td>
+                    {hasActions && <td className="table-actions">
                       <div className="row-actions">
                         {kind === "customers" && (
-                          <button
-                            className="link-button"
-                            onClick={() => setSelected(item.id)}
-                          >
-                            View
-                          </button>
+                          <IconAction icon={Eye} label={`View customer ${item.name}`} onClick={() => setSelected(item.id)} />
                         )}
-                        {canWrite && (
-                          <button
-                            className="link-button"
-                            onClick={() => open(kind, item)}
-                          >
-                            Edit
-                          </button>
+                        {canEdit && (
+                          <IconAction icon={Pencil} label={`Edit ${definition.name.toLowerCase()} ${item.name}`}
+                            onClick={() => open(kind, item)} />
                         )}
                       </div>
-                    </td>
+                    </td>}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
+        <Pagination {...page.controls} label={pageLabels[kind]} />
       </section>
       {customer && (
         <>
@@ -192,7 +200,7 @@ export function Directory({
                 <h2>{customer.name}</h2>
                 <p>Customer locations</p>
               </div>
-              {canWrite && (
+              {canAdd && (
                 <button
                   className="secondary"
                   onClick={() =>
@@ -204,12 +212,9 @@ export function Directory({
                 </button>
               )}
             </div>
-            {data.locations.filter((l) => l.customer_id === customer.id)
-              .length ? (
+            {locations.items.length ? (
               <div className="location-list">
-                {data.locations
-                  .filter((l) => l.customer_id === customer.id)
-                  .map((l) => (
+                {locations.items.map((l) => (
                     <div key={l.id}>
                       <span className="metric-icon violet">
                         <MapPin size={17} />
@@ -217,16 +222,17 @@ export function Directory({
                       <div>
                         <strong>{l.name}</strong>
                         <span className="cell-sub">
-                          {l.address} · {l.radius} m geofence
+                          {l.address}{hasField(data.user, "siteGeofence") && ` · ${l.radius} m geofence`}
                         </span>
+                        {(l.site_contact_name || l.site_contact_phone) && (
+                          <span className="cell-sub">{[l.site_contact_name, l.site_contact_phone].filter(Boolean).join(" · ")}</span>
+                        )}
+                        {l.arrival_instructions && <span className="cell-sub">{l.arrival_instructions}</span>}
+                        {l.operating_hours && <span className="cell-sub">{l.operating_hours}</span>}
+                        {l.status === "Inactive" && <Badge>Inactive</Badge>}
                       </div>
-                      {canWrite && (
-                        <button
-                          className="link-button"
-                          onClick={() => open("locations", l)}
-                        >
-                          Edit
-                        </button>
+                      {canEdit && (
+                        <IconAction icon={Pencil} label={`Edit location ${l.name}`} onClick={() => open("locations", l)} />
                       )}
                     </div>
                   ))}
@@ -234,12 +240,14 @@ export function Directory({
             ) : (
               <Empty text="No locations for this customer." icon={MapPin} />
             )}
+            <Pagination {...locations.controls} label="Customer locations" />
           </section>
           <section className="panel visits-panel">
             <div className="section-head">
               <h2>Visit history</h2>
             </div>
             <VisitTable
+              key={customer.id}
               rows={data.visits.filter((v) => v.customer_id === customer.id)}
               user={data.user}
               onVisit={onVisit}

@@ -1,4 +1,9 @@
 import React, {
+  cloneElement,
+  createContext,
+  isValidElement,
+  useContext,
+  useId,
   useEffect,
   useRef,
   useState,
@@ -7,26 +12,35 @@ import React, {
   type ReactNode,
   type SelectHTMLAttributes,
 } from "react";
-import { CalendarDays, Clock3, MapPin, X } from "lucide-react";
+import { CalendarClock, CalendarDays, CalendarPlus, CircleAlert, CircleX, ClipboardCheck, Clock3, LoaderCircle, MapPin, Pencil, Plus, Save as SaveIcon, Undo2, UserRoundCog, X, type LucideIcon } from "lucide-react";
+import { ActionButton } from "./components/layout";
+import { phoneHint, phoneInput, phoneProblem } from "@fieldvisit/contracts/phone";
+import { resolveChecklist } from "@fieldvisit/contracts/checklists";
+import { hasField, hasSection, type FieldKey } from "@fieldvisit/contracts/permissions";
 import { Badge, Empty } from "./dashboard";
 import type {
-  Activity,
+  VisitDetails,
+  FollowupRequest,
   DirectoryRows,
   EntityKind,
   Visit,
   Workspace,
 } from "@fieldvisit/contracts";
-import { api, formatTime, isoFromLocal, localValue, tz } from "./lib";
+import { api, ApiError, availableBranches, formatTime, isoFromLocal, localValue, tz } from "./lib";
+import { RecordDetails } from "./features/visits/record-details";
+import { SiteDetails } from "./features/visits/site-details";
+import { ChecklistEditor } from "./features/visits/checklist-editor";
 
 type Close = () => void;
 type FormValues = Record<string, string>;
+const fieldErrors = createContext<Record<string, string>>({});
 export type EntityFormKind = EntityKind | "users" | "followups";
 export type Editable = Partial<
   DirectoryRows["branches"] &
     DirectoryRows["employees"] &
     DirectoryRows["customers"] &
     DirectoryRows["locations"] &
-    DirectoryRows["workflows"] & { visit_id: number }
+    DirectoryRows["workflows"] & { visit_id: number; followup_action: string; followup_due: string }
 >;
 export type Save = (
   path: string,
@@ -45,12 +59,14 @@ export function Modal({
   close: Close;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return (
     <dialog
       ref={dialog}
+      aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
         close();
@@ -61,10 +77,11 @@ export function Modal({
     >
       <div className="modal-content">
         <div className="modal-head">
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button
             className="icon-button"
             aria-label="Close dialog"
+            title="Close dialog"
             onClick={close}
           >
             <X size={21} />
@@ -79,17 +96,55 @@ export function Field({
   label,
   children,
   wide = false,
+  hint,
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   wide?: boolean;
   children?: ReactNode;
+  hint?: string;
 }) {
+  const errors = useContext(fieldErrors);
+  const errorId = useId();
+  const hintId = useId();
+  const field = isValidElement<{ name?: string; "aria-invalid"?: boolean; "aria-describedby"?: string }>(children) ? children : null;
+  const name = props.name || field?.props.name;
+  const error = name ? errors[name] : undefined;
+  const describedBy = [field?.props["aria-describedby"] ?? props["aria-describedby"], hint && hintId, error && errorId].filter(Boolean).join(" ");
+  const aria = {
+    ...(error && { "aria-invalid": true }),
+    ...(describedBy && { "aria-describedby": describedBy }),
+  };
   return (
     <label className={wide ? "wide" : undefined}>
       <span>{label}</span>
-      {children || <input {...props} />}
+      {field ? cloneElement(field, aria) : children || <input {...props} {...aria} />}
+      {hint && <span className="field-hint" id={hintId}>{hint}</span>}
+      {error && <span className="field-error" id={errorId} role="alert">{error}</span>}
     </label>
+  );
+}
+function PhoneField({ label, name, defaultValue, disabled }: { label: string; name: string; defaultValue?: string; disabled?: boolean }) {
+  const initial = phoneInput(defaultValue ?? "");
+  const [value, setValue] = useState(initial);
+  return (
+    <Field label={label} hint={phoneHint}>
+      <input
+        name={name}
+        type="tel"
+        inputMode="tel"
+        autoComplete={name === "phone" ? "tel" : "off"}
+        placeholder="+91 98765 43210"
+        maxLength={40}
+        disabled={disabled}
+        value={value}
+        onChange={(event) => {
+          const next = phoneInput(event.currentTarget.value);
+          event.currentTarget.setCustomValidity(next === initial ? "" : phoneProblem(next));
+          setValue(next);
+        }}
+      />
+    </Field>
   );
 }
 export function Pick({
@@ -128,49 +183,103 @@ export function Form({
   onSave,
   close,
   button = "Save changes",
+  buttonIcon,
   grid = true,
+  actionBar,
+  onInvalidField,
 }: {
   children: ReactNode;
   onSave: (body: FormValues) => Promise<void>;
   close?: Close;
   button?: string;
+  buttonIcon?: LucideIcon;
   grid?: boolean;
+  actionBar?: { status: string; dirty: boolean; discard: () => void };
+  onInvalidField?: (name: string) => void;
 }) {
   const [error, setError] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const SubmitIcon = buttonIcon && (busy ? LoaderCircle : buttonIcon);
+  function focusField(input?: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
+    if (!input) return;
+    if (onInvalidField && input.closest("[hidden]")) {
+      onInvalidField(input.name);
+      requestAnimationFrame(() => input.focus());
+    } else input.focus();
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || actionBar?.dirty === false) return;
+    const form = event.currentTarget;
+    const inputs = Array.from(form.elements).filter((element): element is HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement =>
+      element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement,
+    );
+    const invalid: Record<string, string> = {};
+    for (const input of inputs) {
+      if (!input.name || !input.willValidate) continue;
+      if (!input.validity.valid) invalid[input.name] = input.validationMessage;
+      else if (input.required && input.type !== "password" && !input.value.trim())
+        invalid[input.name] = "Enter a value for this field.";
+    }
     setError("");
+    setErrors(invalid);
+    if (Object.keys(invalid).length) {
+      focusField(inputs.find((input) => Object.hasOwn(invalid, input.name)));
+      return;
+    }
     setBusy(true);
     try {
       const body = Object.fromEntries(
-        Array.from(new FormData(event.currentTarget), ([key, value]) => [
+        Array.from(new FormData(form), ([key, value]) => [
           key,
           String(value),
         ]),
       );
       await onSave(body);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save changes.");
+      const reported = err instanceof ApiError ? err.fields : undefined;
+      const first = reported && inputs.find((input) => Object.hasOwn(reported, input.name));
+      if (reported && first) {
+        setErrors(reported);
+        focusField(first);
+      } else setError(err instanceof Error ? err.message : "Unable to save changes.");
     } finally {
       setBusy(false);
     }
   }
   return (
-    <form onSubmit={submit} className={grid ? "form-grid" : "form-stack"}>
-      {children}
+    <form noValidate onSubmit={submit} className={grid ? "form-grid" : "form-stack"}
+      onChange={(event) => {
+        const control = event.target;
+        const name = control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement
+          ? control.name : "";
+        if (name && Object.hasOwn(errors, name)) setErrors(({ [name]: _changed, ...rest }) => rest);
+      }}>
+      <fieldErrors.Provider value={errors}>{children}</fieldErrors.Provider>
       {error && (
         <p className="form-error wide" role="alert">
           {error}
         </p>
       )}
-      <div className="form-actions wide">
+      <div className={`form-actions wide${actionBar ? " settings-savebar" : ""}`}>
+        {actionBar && <>
+          <span className="settings-save-status" role="status" data-dirty={actionBar.dirty}>
+            {actionBar.status}
+          </span>
+          <ActionButton icon={Undo2} disabled={busy || !actionBar.dirty} onClick={() => {
+            setError("");
+            setErrors({});
+            actionBar.discard();
+          }}>Discard changes</ActionButton>
+        </>}
         {close && (
           <button type="button" className="secondary" onClick={close}>
             Cancel
           </button>
         )}
-        <button className="primary" disabled={busy}>
+        <button className="primary" type="submit" disabled={busy || actionBar?.dirty === false} aria-busy={busy || undefined}>
+          {SubmitIcon && <SubmitIcon size={16} aria-hidden="true" className={busy ? "action-spinner" : undefined} />}
           {busy ? "Saving…" : button}
         </button>
       </div>
@@ -188,6 +297,15 @@ const labels = {
   users: "team member",
   followups: "follow-up",
 };
+const nameExamples = {
+  customers: "e.g. Meridian Facilities",
+  employees: "e.g. Priya Sharma",
+  locations: "e.g. Andheri warehouse",
+  workflows: "e.g. Monthly equipment inspection",
+  branches: "e.g. Mumbai West",
+  users: "e.g. Arjun Patel",
+  followups: "",
+};
 export function EntityForm({
   kind,
   data,
@@ -202,69 +320,152 @@ export function EntityForm({
   save: Save;
 }) {
   const edit = Boolean(record.id) && !["users", "followups"].includes(kind);
+  const fieldAction = edit ? "edit" : "add";
+  const showField = (field: FieldKey) => hasField(data.user, field, edit ? "view" : "add");
   const label = labels[kind];
+  const [role, setRole] = useState("manager");
+  const [invite, setInvite] = useState(false);
+  const [self, setSelf] = useState(false);
+  const [checklistItems, setChecklistItems] = useState(() => kind === "workflows" ? resolveChecklist(record.checklist_items, record.checklist) : []);
+  const [checklistChanged, setChecklistChanged] = useState(false);
+  const addingEmployee = kind === "employees" && !edit;
+  const technician = kind === "users" && role === "technician";
+  const branchOptions = availableBranches(data);
+  const button = edit ? "Save changes" : "Add " + label;
   return (
     <Modal title={(edit ? "Edit " : "Add ") + label} close={close}>
       <Form
         close={close}
-        button={edit ? "Save changes" : "Add " + label}
-        onSave={(body) =>
-          save(
+        button={self ? "Add myself" : invite ? "Add employee and create link" : button}
+        buttonIcon={edit ? SaveIcon : Plus}
+        onSave={(body) => {
+          if (kind === "locations" && Boolean(body.latitude) !== Boolean(body.longitude)) {
+            const message = "Enter both latitude and longitude.";
+            throw new ApiError(message, { [body.latitude ? "longitude" : "latitude"]: message });
+          }
+          return save(
             "/" + kind + (edit ? "/" + record.id : ""),
-            body,
+            {
+              ...(kind === "workflows" ? Object.fromEntries(Object.entries(body).filter(([name]) => !name.startsWith("checklist_"))) : body),
+              ...(self && { self: true }),
+              ...(addingEmployee && invite && !self && { invite: true }),
+              ...(kind === "workflows" && { requires_photo: body.requires_photo === "on" }),
+              ...(kind === "workflows" && { requires_signature: body.requires_signature === "on" }),
+              ...(kind === "workflows" && (!edit || checklistChanged) && { checklist_items: checklistItems }),
+              ...(kind === "followups" && body.action === record.followup_action && body.due === record.followup_due &&
+                Number(body.visit_id) === record.visit_id && { from_request: true }),
+            },
             edit ? "PATCH" : "POST",
-          )
-        }
+          );
+        }}
       >
-        {kind !== "followups" && (
+        {addingEmployee && data.user.role === "owner" && data.user.employee_id === null && (
+          <label className="check wide">
+            <input type="checkbox" checked={self} onChange={(event) => setSelf(event.target.checked)} />
+            Add myself so I can carry out visits with this sign-in
+          </label>
+        )}
+        {kind === "users" && (
+          <Pick
+            label="Role"
+            name="role"
+            value={role}
+            onChange={(event) => setRole(event.target.value)}
+            options={[
+              ["manager", "Operations manager"],
+              ["viewer", "Reporting user"],
+              ["technician", "Field employee"],
+            ]}
+            wide
+          />
+        )}
+        {technician && (
+          <Pick
+            label="Employee"
+            name="employee_id"
+            options={data.employees
+              .filter((employee) => employee.status === "Active" && employee.email &&
+                !data.users.some((user) => user.employee_id === employee.id))
+              .map((employee) => [employee.id, `${employee.name} (${employee.email})`])}
+            first="Select an active employee with an email"
+            required
+            wide
+          />
+        )}
+        {kind !== "followups" && !technician && (
           <Field
+            key={self ? "self-name" : "name"}
             label={kind === "workflows" ? "Visit type name" : "Name"}
             name="name"
-            defaultValue={record.name}
+            placeholder={nameExamples[kind]}
+            defaultValue={self ? data.user.name : record.name}
+            maxLength={150}
             required
             wide={["locations", "branches", "workflows"].includes(kind)}
           />
         )}
-        {["customers", "employees", "users"].includes(kind) && (
+        {!technician && ["customers", "employees", "users"].includes(kind) && (
           <Pick
             label="Branch"
             name="branch_id"
-            options={pair(data.branches)}
-            defaultValue={record.branch_id || data.branches[0]?.id}
+            options={pair(branchOptions)}
+            defaultValue={record.branch_id || branchOptions[0]?.id}
             required
           />
         )}
         {kind === "customers" && (
-          <Field
+          <>{showField("customerContact") && <Field
             label="Contact person"
             name="contact"
+            placeholder="e.g. Meera Rao, facilities coordinator"
+            maxLength={150}
             defaultValue={record.contact}
-          />
+            disabled={!hasField(data.user, "customerContact", fieldAction)}
+          />}
+          <Field label="Customer code (optional)" name="customer_code" placeholder="e.g. CUST-104" maxLength={30}
+            pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
+            defaultValue={record.customer_code ?? ""} />
+          <Field label="Category (optional)" name="category" list="customer-categories" placeholder="e.g. Industrial"
+            maxLength={60} defaultValue={record.category} />
+          <datalist id="customer-categories">
+            {[...new Set(["Residential", "Commercial", "Industrial", ...data.customers.map((row) => row.category).filter(Boolean)])].map(
+              (category) => <option key={category} value={category} />,
+            )}
+          </datalist></>
         )}
         {kind === "employees" && (
-          <Field
+          <><Field
             label="Designation"
             name="designation"
+            placeholder="e.g. Field service technician"
+            maxLength={120}
             defaultValue={record.designation}
           />
+          <Field label="Employee code (optional)" name="employee_code" placeholder="e.g. TECH-014" maxLength={30}
+            pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
+            defaultValue={record.employee_code ?? ""} />
+          </>
         )}
-        {["customers", "employees", "users"].includes(kind) && (
+        {!technician && (kind === "users" || (kind === "employees" && showField("employeeEmail")) || (kind === "customers" && showField("customerEmail"))) && (
           <Field
+            key={self ? "self-email" : "email"}
             label="Email"
             type="email"
             name="email"
-            defaultValue={record.email}
-            required={kind === "users"}
+            placeholder={kind === "customers" ? "facilities@example.com" : "name@example.com"}
+            maxLength={254}
+            defaultValue={self ? data.user.email : record.email}
+            readOnly={self}
+            disabled={kind === "customers" && !hasField(data.user, "customerEmail", fieldAction)}
+            required={kind === "users" || invite}
           />
         )}
         {["customers", "employees"].includes(kind) && (
           <>
-            <Field
-              label="Phone"
-              name="phone"
-              type="tel"
-              defaultValue={record.phone}
-            />
+            {showField(kind === "customers" ? "customerPhone" : "employeePhone") && (
+              <PhoneField label="Phone (optional)" name="phone" defaultValue={record.phone}
+                disabled={kind === "customers" && !hasField(data.user, "customerPhone", fieldAction)} />
+            )}
             <Pick
               label="Status"
               name="status"
@@ -273,14 +474,36 @@ export function EntityForm({
             />
           </>
         )}
+        {addingEmployee && !self && (
+          <label className="check wide">
+            <input
+              type="checkbox"
+              checked={invite}
+              onChange={(event) => setInvite(event.target.checked)}
+            />
+            Create a sign-in invitation
+          </label>
+        )}
         {["locations", "branches"].includes(kind) && (
           <Field
             label="Address"
             name="address"
+            placeholder="e.g. 24 Industrial Estate Road, Andheri East, Mumbai 400093"
+            maxLength={500}
             defaultValue={record.address}
             required={kind === "locations"}
             wide
           />
+        )}
+        {kind === "branches" && (
+          <>
+            <Field label="Branch code (optional)" name="branch_code" placeholder="e.g. MUM-WEST" maxLength={30}
+              pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
+              defaultValue={record.branch_code ?? ""} />
+            <Field label="Dispatch contact (optional)" name="dispatch_contact_name" placeholder="e.g. West branch dispatch desk"
+              maxLength={150} defaultValue={record.dispatch_contact_name} />
+            <PhoneField label="Dispatch phone (optional)" name="dispatch_phone" defaultValue={record.dispatch_phone} />
+          </>
         )}
         {kind === "locations" && (
           <>
@@ -297,33 +520,50 @@ export function EntityForm({
               required
               wide
             />
-            <Field
+            {showField("siteGeofence") && <><Field
               label="Latitude"
               name="latitude"
+              placeholder="e.g. 19.1197"
               type="number"
               step="any"
               min="-90"
               max="90"
               defaultValue={record.latitude ?? ""}
+              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
             />
             <Field
               label="Longitude"
               name="longitude"
+              placeholder="e.g. 72.8464"
               type="number"
               step="any"
               min="-180"
               max="180"
               defaultValue={record.longitude ?? ""}
+              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
             />
             <Field
               label="Geofence radius (metres)"
               name="radius"
+              placeholder="e.g. 100"
               type="number"
               min="5"
               max="5000"
-              defaultValue={record.radius || 100}
+              defaultValue={record.radius || data.defaults?.default_geofence_radius || 100}
+              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
               required
-            />
+            /></>}
+            {showField("siteContact") && <Field label="On-site contact (optional)" name="site_contact_name" placeholder="e.g. Neha Shah, site supervisor"
+              maxLength={150} defaultValue={record.site_contact_name} disabled={!hasField(data.user, "siteContact", fieldAction)} />}
+            {showField("sitePhone") && <PhoneField label="On-site phone (optional)" name="site_contact_phone"
+              defaultValue={record.site_contact_phone} disabled={!hasField(data.user, "sitePhone", fieldAction)} />}
+            <Pick label="Site status" name="status" options={["Active", "Inactive"]} defaultValue={record.status || "Active"} />
+            <Field label="Site operating hours (optional)" name="operating_hours" maxLength={300}
+              placeholder="e.g. Mon–Fri 09:00–17:00, by appointment after hours" defaultValue={record.operating_hours} />
+            <Field label="Arrival instructions (optional)" wide hint="Shown to technicians assigned to this site.">
+              <textarea name="arrival_instructions" placeholder="e.g. Enter Gate 2, park in the visitor bay, and sign in at reception."
+                maxLength={1500} rows={3} defaultValue={record.arrival_instructions} />
+            </Field>
           </>
         )}
         {kind === "workflows" && (
@@ -331,34 +571,38 @@ export function EntityForm({
             <Field
               label="Expected duration (minutes)"
               name="duration"
+              placeholder="e.g. 60"
               type="number"
               min="5"
               max="1440"
-              defaultValue={record.duration || 60}
+              defaultValue={record.duration || data.defaults?.default_visit_duration || 60}
               required
             />
             <Field label="Description" wide>
-              <textarea name="description" defaultValue={record.description} />
+              <textarea name="description" placeholder="e.g. Inspect the unit and record its operating condition." maxLength={1000} defaultValue={record.description} />
             </Field>
-            <Field label="Checklist items (one per line)" wide>
-              <textarea
-                name="checklist"
-                rows={4}
-                defaultValue={record.checklist}
-              />
+            <Pick label="Default priority" name="default_priority" options={["Low", "Normal", "High", "Urgent"]}
+              defaultValue={record.default_priority || "Normal"} />
+            <Field label="Default visit instructions" wide>
+              <textarea name="default_instructions" placeholder="e.g. Bring the pressure gauge and check in with the site supervisor."
+                maxLength={4000} rows={3} defaultValue={record.default_instructions} />
             </Field>
+            <ChecklistEditor items={checklistItems} change={(items) => {
+              setChecklistItems(items);
+              setChecklistChanged(true);
+            }} />
+            <label className="check wide">
+              <input type="checkbox" name="requires_photo" defaultChecked={record.requires_photo} />
+              Require a visit photo before submission
+            </label>
+            <label className="check wide">
+              <input type="checkbox" name="requires_signature" defaultChecked={record.requires_signature} />
+              Require a customer signature or an acknowledgement exception
+            </label>
           </>
         )}
         {kind === "users" && (
           <>
-            <Pick
-              label="Role"
-              name="role"
-              options={[
-                ["manager", "Operations manager"],
-                ["viewer", "Reporting user"],
-              ]}
-            />
             <p className="muted wide">
               Share the invitation link with the team member. They?ll sign in
               with this email address using a password or Google.
@@ -380,9 +624,10 @@ export function EntityForm({
               wide
             />
             <Field label="Required action" wide>
-              <textarea name="action" rows={3} required />
+              <textarea name="action" placeholder="e.g. Confirm the replacement part and schedule a return visit."
+                maxLength={1200} rows={3} defaultValue={record.followup_action} required />
             </Field>
-            <Field label="Due date" name="due" type="date" required />
+            <Field label="Due date" name="due" type="date" defaultValue={record.followup_due} required />
           </>
         )}
       </Form>
@@ -404,15 +649,20 @@ export function VisitForm({
   const [workflowId, setWorkflow] = useState("");
   const [repeat, setRepeat] = useState(false);
   const [duration, setDuration] = useState<number | string>(60);
+  const [priority, setPriority] = useState("Normal");
+  const [instructions, setInstructions] = useState("");
   const customer = data.customers.find((c) => c.id === Number(customerId));
   const [locationId, setLocation] = useState("");
   const [employeeId, setEmployee] = useState("");
+  const location = data.locations.find((item) => item.id === Number(locationId));
+  const selectedEmployee = data.employees.find((item) => item.id === Number(employeeId));
+  const fieldAccount = data.users.find((member) => member.employee_id === selectedEmployee?.id);
   const missing = [
     !data.customers.some(
       (c) =>
         c.status === "Active" &&
-        data.locations.some((l) => l.customer_id === c.id),
-    ) && "a customer with a location",
+        data.locations.some((l) => l.customer_id === c.id && l.status !== "Inactive"),
+    ) && "a customer with an active location",
     !data.employees.some((e) => e.status === "Active") && "an active employee",
     !data.workflows.length && "a visit type",
   ].filter(Boolean);
@@ -426,6 +676,7 @@ export function VisitForm({
         <Form
           close={close}
           button="Schedule visit"
+          buttonIcon={CalendarPlus}
           onSave={(body) =>
             save("/visits", {
               ...body,
@@ -436,7 +687,10 @@ export function VisitForm({
         >
           <Pick
             label="Customer"
-            options={pair(data.customers.filter((c) => c.status === "Active"))}
+            name="customer_id"
+            options={data.customers.filter((c) => c.status === "Active" && data.locations.some(
+              (site) => site.customer_id === c.id && site.status !== "Inactive",
+            )).map((c) => [c.id, c.customer_code ? `${c.name} · ${c.customer_code}` : c.name])}
             first="Select a customer"
             value={customerId}
             onChange={(e) => {
@@ -450,7 +704,7 @@ export function VisitForm({
             label="Location"
             name="location_id"
             options={pair(
-              data.locations.filter((l) => l.customer_id === customer?.id),
+              data.locations.filter((l) => l.customer_id === customer?.id && l.status !== "Inactive"),
             )}
             first="Select a location"
             value={locationId}
@@ -471,6 +725,16 @@ export function VisitForm({
             onChange={(e) => setEmployee(e.target.value)}
             required
           />
+          {selectedEmployee && data.user.role === "owner" && !fieldAccount && (
+            <p className="muted wide">This employee needs a sign-in invitation from Settings → Team access to open the assignment.</p>
+          )}
+          {selectedEmployee && fieldAccount && fieldAccount.status !== "Active" && (
+            <p className="muted wide">This employee’s sign-in is {fieldAccount.status.toLowerCase()}. Check Team access before the visit.</p>
+          )}
+          {location && (location.latitude === null || location.longitude === null) && (
+            <p className="muted wide">Add site coordinates for GPS verification. The employee can record a location exception if coordinates are missing.</p>
+          )}
+          {location?.operating_hours && <p className="muted wide">Site hours: {location.operating_hours}</p>}
           <Pick
             label="Visit type"
             name="workflow_id"
@@ -478,11 +742,12 @@ export function VisitForm({
             first="Select a visit type"
             value={workflowId}
             onChange={(e) => {
+              const previous = data.workflows.find((row) => row.id === Number(workflowId));
+              const next = data.workflows.find((row) => row.id === Number(e.target.value));
               setWorkflow(e.target.value);
-              setDuration(
-                data.workflows.find((w) => w.id === Number(e.target.value))
-                  ?.duration || 60,
-              );
+              setDuration(next?.duration || 60);
+              setPriority((value) => value === (previous?.default_priority || "Normal") ? next?.default_priority || "Normal" : value);
+              setInstructions((value) => value === (previous?.default_instructions || "") ? next?.default_instructions || "" : value);
             }}
             required
           />
@@ -511,11 +776,15 @@ export function VisitForm({
             label="Priority"
             name="priority"
             options={["Low", "Normal", "High", "Urgent"]}
-            defaultValue="Normal"
+            value={priority}
+            onChange={(event) => setPriority(event.target.value)}
           />
           <Field label="Instructions" wide>
-            <textarea name="instructions" rows={2} />
+            <textarea name="instructions" placeholder="e.g. Inspect unit A-12 and bring the replacement filter." rows={2}
+              maxLength={4000} value={instructions} onChange={(event) => setInstructions(event.target.value)} />
           </Field>
+          <Field label="Work order or ticket reference (optional)" name="work_order_reference"
+            placeholder="e.g. WO-2026-0142" maxLength={80} wide />
           <label className="check wide">
             <input
               type="checkbox"
@@ -532,6 +801,7 @@ export function VisitForm({
                 min="2"
                 max="26"
                 name="occurrences"
+              placeholder="e.g. 4"
                 defaultValue="4"
                 required
               />
@@ -539,6 +809,7 @@ export function VisitForm({
                 label="Repeat every (days)"
                 type="number"
                 name="interval_days"
+              placeholder="e.g. 7"
                 min="1"
                 max="180"
                 defaultValue="7"
@@ -566,15 +837,15 @@ export function VisitDetail({
   data: Workspace;
   close: Close;
   save: Save;
-  openFollowup: Close;
+  openFollowup: (request?: FollowupRequest) => void;
 }) {
-  const [detail, setDetail] = useState<{ activity: Activity[] } | null>(null);
+  const [detail, setDetail] = useState<VisitDetails | null>(null);
   const [error, setError] = useState("");
   const [action, setAction] = useState("");
   const [review, setReview] = useState("Approved");
   useEffect(() => {
     let live = true;
-    api<{ activity: Activity[] }>("/visits/" + visit.id)
+    api<VisitDetails>("/visits/" + visit.id)
       .then((result) => {
         if (live) setDetail(result);
       })
@@ -588,14 +859,17 @@ export function VisitDetail({
       live = false;
     };
   }, [visit.id, visit.version]);
+  const canEdit = hasSection(data.user, "visits", "edit");
   const mutable =
     ["Scheduled", "Missed"].includes(visit.status) &&
-    data.user.role !== "viewer";
+    canEdit;
   const reviewable =
     visit.status === "Completed" &&
-    visit.review &&
-    visit.review !== "Approved" &&
-    data.user.role !== "viewer";
+    ["Pending review", "Investigating"].includes(visit.review) &&
+    hasSection(data.user, "visits", "review");
+  const followupRequest = detail?.execution.followup_request;
+  const followupCreated = followupRequest && data.followups.some((row) => row.visit_id === visit.id &&
+    row.action === followupRequest.action && row.due === followupRequest.due && row.status !== "Cancelled");
   return (
     <Modal title={visit.customer} close={close}>
       <div className="detail">
@@ -656,67 +930,42 @@ export function VisitDetail({
             </div>
           )}
         </div>
-        {visit.instructions && (
-          <div>
-            <h3>Instructions</h3>
-            <p>{visit.instructions}</p>
-          </div>
-        )}
-        {visit.checklist && (
-          <div>
-            <h3>Assigned checklist</h3>
-            <ul>
-              {visit.checklist
-                .split("\n")
-                .filter(Boolean)
-                .map((item, index) => (
-                  <li key={index}>{item}</li>
-                ))}
-            </ul>
-          </div>
-        )}
+        {visit.work_order_reference && <p><strong>Work order</strong> {visit.work_order_reference}</p>}
+        <SiteDetails site={visit.site} />
+        {detail && <RecordDetails detail={detail} timezone={data.user.timezone} photoPath={`/visits/${visit.id}/photos`} />}
         <div className="detail-actions">
           {mutable && (
             <>
-              <button
-                className="secondary"
-                onClick={() => setAction("reschedule")}
-              >
-                Reschedule
-              </button>
-              <button
-                className="secondary"
-                onClick={() => setAction("reassign")}
-              >
-                Reassign
-              </button>
-              {visit.status === "Scheduled" && (
-                <button
-                  className="secondary danger"
-                  onClick={() => setAction("cancel")}
-                >
-                  Cancel visit
-                </button>
+              {(visit.status === "Scheduled" || hasSection(data.user, "visits", "add")) &&
+                <ActionButton icon={CalendarClock} onClick={() => setAction("reschedule")}>Reschedule</ActionButton>}
+              {hasSection(data.user, "employees") && <ActionButton icon={UserRoundCog}
+                onClick={() => setAction("reassign")}>Reassign</ActionButton>}
+              {visit.status === "Scheduled" && <ActionButton icon={Pencil} onClick={() => setAction("edit-reference")}>Edit work order</ActionButton>}
+              {visit.status === "Scheduled" && Date.parse(visit.scheduled_at) + visit.duration * 60_000 <= Date.now() && (
+                <ActionButton icon={CircleAlert} onClick={() => setAction("mark-missed")}>Mark missed</ActionButton>
               )}
             </>
           )}
-          {reviewable && (
-            <button className="secondary" onClick={() => setAction("review")}>
-              Review visit
-            </button>
+          {visit.status === "Scheduled" && hasSection(data.user, "visits", "cancel") &&
+            <ActionButton icon={CircleX} className="secondary danger" onClick={() => setAction("cancel")}>Cancel visit</ActionButton>}
+          {reviewable && detail && (
+            <ActionButton icon={ClipboardCheck} onClick={() => setAction("review")}>Review visit</ActionButton>
           )}
-          {data.user.role !== "viewer" && (
-            <button className="secondary" onClick={openFollowup}>
-              Add follow-up
-            </button>
+          {hasSection(data.user, "followups", "add") && (
+            <ActionButton icon={Plus} onClick={() => openFollowup(followupCreated ? undefined : followupRequest ?? undefined)}>
+              {followupRequest && !followupCreated ? "Create requested follow-up" : "Add follow-up"}
+            </ActionButton>
           )}
+          {followupCreated && <span>Requested follow-up created</span>}
         </div>
         {action && (
           <Form
             key={action}
             close={() => setAction("")}
+            buttonIcon={action === "cancel" ? CircleX : action === "mark-missed" ? CircleAlert : SaveIcon}
             button={
-              action === "cancel" ? "Confirm cancellation" : "Save decision"
+              action === "cancel" ? "Confirm cancellation" : action === "mark-missed" ? "Confirm missed visit" :
+                action === "edit-reference" ? "Save work order" : "Save decision"
             }
             onSave={(body) =>
               save(
@@ -777,7 +1026,8 @@ export function VisitDetail({
                 wide
               />
             )}
-            <Field
+            {action === "edit-reference" ? <Field label="Work order or ticket reference (optional)" name="work_order_reference"
+              placeholder="e.g. WO-2026-0142" maxLength={80} defaultValue={visit.work_order_reference} wide /> : <Field
               label={
                 action === "review" && review === "Approved"
                   ? "Notes (optional)"
@@ -787,9 +1037,13 @@ export function VisitDetail({
             >
               <textarea
                 name="reason"
+                placeholder={action === "review"
+                  ? "e.g. Include the equipment model in the work notes."
+                  : "e.g. The customer requested a different arrival time."}
+                maxLength={900}
                 required={action !== "review" || review !== "Approved"}
               />
-            </Field>
+            </Field>}
             {["reschedule", "reassign"].includes(action) && (
               <label className="check wide">
                 <input type="checkbox" name="override" />
@@ -798,34 +1052,8 @@ export function VisitDetail({
             )}
           </Form>
         )}
-        <div>
-          <h3>Activity history</h3>
-          {error && (
-            <p role="alert" className="form-error">
-              {error}
-            </p>
-          )}
-          {!detail && !error && <p>Loading activity…</p>}
-          {detail?.activity.length === 0 && (
-            <Empty text="No activity recorded." />
-          )}
-          {detail?.activity.map((event) => (
-            <div key={event.id} className="history-row">
-              <strong>{event.action}</strong>
-              <span>
-                {event.actor} ·{" "}
-                {formatTime(event.at, data.user, {
-                  day: "numeric",
-                  month: "short",
-                  year: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                })}
-              </span>
-              {event.details && <p>{event.details}</p>}
-            </div>
-          ))}
-        </div>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        {!detail && !error && <p role="status">Loading visit details…</p>}
       </div>
     </Modal>
   );

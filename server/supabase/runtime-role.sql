@@ -12,3 +12,5 @@ grant usage, select on all sequences in schema fieldvisit to fieldvisit_app;
 
 grant select on fieldvisit.platform_admins to fieldvisit_app;
 grant insert on fieldvisit.platform_access_log to fieldvisit_app;
+grant select, insert, delete on fieldvisit.visit_photos to fieldvisit_app;
+grant select, insert, update on fieldvisit.visit_notifications to fieldvisit_app;

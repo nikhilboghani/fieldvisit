@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MapPin } from "lucide-react";
+import { ArrowRight, KeyRound, LogIn, MailCheck, Mail, MapPin, Save, UserPlus } from "lucide-react";
 import {
   authConfigured,
   beginGoogle,
@@ -16,15 +16,18 @@ import {
 import { Brand } from "../../components/layout";
 import { Field, Form } from "../../forms";
 import { errorText } from "../../lib";
+import { signInPath } from "../../app/navigation";
 
 type Mode = "login" | "register" | "password" | "forgot" | "resend" | "google";
 
 export function SignIn({
   error,
   onDismiss,
+  returnTo,
 }: {
   error: string;
   onDismiss: () => void;
+  returnTo?: string;
 }) {
   const [mode, setMode] = useState<Mode>("login");
   const [invitation, setInvitation] = useState(getInvitation);
@@ -40,7 +43,7 @@ export function SignIn({
   async function google() {
     setBusy(true);
     try {
-      await beginGoogle({ invitation: invitation || undefined });
+      await beginGoogle({ invitation: invitation || undefined }, returnTo);
     } catch (err) {
       setFailure(errorText(err));
       setBusy(false);
@@ -91,13 +94,14 @@ export function SignIn({
           ) : emailAction === "email" ? (
             verified ? (
               <p role="status">
-                Email verified. <a href="/">Return to sign-in</a>. If you were
+                Email verified. <a href={signInPath}>Return to sign-in</a>. If you were
                 invited, use your original team invitation.
               </p>
             ) : (
               <Form
                 grid={false}
                 button="Confirm email"
+                buttonIcon={MailCheck}
                 onSave={async () => {
                   await confirmEmail();
                   setVerified(true);
@@ -112,17 +116,19 @@ export function SignIn({
             <Form
               grid={false}
               button="Save new password"
+              buttonIcon={Save}
               onSave={async (body) => {
                 if (body.password !== body.confirm)
                   throw new Error("The passwords do not match.");
                 await resetPassword(body.password);
-                location.replace("/");
+                location.replace(signInPath);
               }}
             >
               <Field
                 label="New password"
                 name="password"
                 type="password"
+                placeholder="At least 8 characters"
                 minLength={8}
                 maxLength={72}
                 autoComplete="new-password"
@@ -131,6 +137,7 @@ export function SignIn({
               <Field
                 label="Confirm password"
                 name="confirm"
+                placeholder="Enter the new password again"
                 type="password"
                 minLength={8}
                 maxLength={72}
@@ -148,6 +155,7 @@ export function SignIn({
               <Form
                 key={mode}
                 grid={false}
+                buttonIcon={{ login: LogIn, register: UserPlus, password: KeyRound, forgot: Mail, resend: Mail, google: ArrowRight }[mode]}
                 button={
                   {
                     login: "Sign in",
@@ -163,7 +171,7 @@ export function SignIn({
                     await beginGoogle({
                       name: body.name,
                       organization: body.organization,
-                    });
+                    }, returnTo);
                     return;
                   }
                   if (mode === "forgot") {
@@ -203,6 +211,7 @@ export function SignIn({
                     <Field
                       label="Full name"
                       name="name"
+                      placeholder="e.g. Priya Sharma"
                       autoComplete="name"
                       required
                       maxLength={150}
@@ -210,6 +219,7 @@ export function SignIn({
                     <Field
                       label="Company name"
                       name="organization"
+                      placeholder="e.g. Meridian Facilities"
                       autoComplete="organization"
                       required
                       maxLength={150}
@@ -220,6 +230,8 @@ export function SignIn({
                   <Field
                     label="Email"
                     name="email"
+                    placeholder="name@example.com"
+                    maxLength={254}
                     type="email"
                     autoComplete="email"
                     required
@@ -229,6 +241,7 @@ export function SignIn({
                   <Field
                     label="Password"
                     name="password"
+                    placeholder={signup ? "At least 8 characters" : "Enter your password"}
                     type="password"
                     required
                     minLength={signup ? 8 : undefined}

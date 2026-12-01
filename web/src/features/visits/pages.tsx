@@ -1,18 +1,11 @@
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import type { Visit, VisitStatus, Workspace } from "@fieldvisit/contracts";
-import type { Filters, NewVisit, VisitLink } from "../../app/navigation";
-import { Header, SearchBox } from "../../components/layout";
+import { visitStatuses, type Filters, type NewVisit, type VisitLink } from "../../app/navigation";
+import { ActionButton, Header, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, useRemotePage } from "../../components/pagination";
 import { VisitTable } from "../../dashboard";
 import { currentDay, dayKey, dayLabel, shiftDay } from "../../lib";
-
-const statuses = [
-  "Scheduled",
-  "In progress",
-  "Completed",
-  "Missed",
-  "Cancelled",
-];
 
 export function Visits({
   data,
@@ -25,26 +18,15 @@ export function Visits({
   onVisit: VisitLink;
   onNew?: NewVisit;
   filters: Filters;
-  setFilters: (filters: Filters) => void;
+  setFilters: (filters: Filters, replace?: boolean) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const matches = data.visits.filter(
-    (visit) =>
-      (!filters.status || visit.status === filters.status) &&
-      (!filters.date ||
-        dayKey(visit.scheduled_at, data.user) === filters.date) &&
-      (!filters.review ||
-        ["Pending review", "Correction requested", "Investigating"].includes(
-          visit.review,
-        )) &&
-      [
-        visit.customer,
-        visit.employee,
-        visit.location,
-        visit.workflow,
-        visit.address,
-      ].some((v) => v.toLowerCase().includes(query.toLowerCase())),
-  );
+  const query = filters.search ?? "";
+  const results = useRemotePage<Visit>("/visits", {
+    ...(filters.status && { status: filters.status }),
+    ...(filters.date && { date: filters.date }),
+    ...(filters.review && { review: "true" }),
+    ...(query.trim() && { search: query.trim() }),
+  }, data.visits);
   return (
     <>
       <Header
@@ -53,7 +35,7 @@ export function Visits({
       >
         {onNew && (
           <button className="primary" onClick={() => onNew()}>
-            <Plus size={17} />
+            <CalendarPlus size={17} aria-hidden="true" />
             New visit
           </button>
         )}
@@ -62,7 +44,7 @@ export function Visits({
         <div className="filters">
           <SearchBox
             value={query}
-            onChange={setQuery}
+            onChange={(search) => setFilters({ ...filters, search: search.slice(0, 150) }, true)}
             placeholder="Search visits"
           />
           <select
@@ -76,7 +58,7 @@ export function Visits({
             }
           >
             <option value="">All statuses</option>
-            {statuses.map((s) => (
+            {visitStatuses.map((s) => (
               <option key={s}>{s}</option>
             ))}
           </select>
@@ -96,9 +78,12 @@ export function Visits({
             />
             Needs review
           </label>
-          <span className="result-count">{matches.length} visits</span>
+          <span className="result-count">{results.controls.total} visits</span>
         </div>
-        <VisitTable rows={matches} user={data.user} onVisit={onVisit} />
+        {results.loading && <p role="status">Loading visits…</p>}
+        {results.error && <p className="form-error" role="alert">{results.error} <ActionButton icon={RefreshCw} className="link-button" onClick={() => void results.reload().catch(() => {})}>Retry</ActionButton></p>}
+        {!results.loading && !results.error && <VisitTable rows={results.items} user={data.user} onVisit={onVisit} />}
+        <Pagination {...results.controls} label="Visits" />
       </section>
     </>
   );
@@ -139,7 +124,7 @@ export function Calendar({
       >
         {onNew && (
           <button className="primary" onClick={() => onNew(selected)}>
-            <Plus size={17} />
+            <CalendarPlus size={17} aria-hidden="true" />
             New visit
           </button>
         )}
@@ -148,29 +133,16 @@ export function Calendar({
         <div className="section-head">
           <h2>{dayLabel(start, { year: "numeric", month: "long" })}</h2>
           <div className="cal-actions">
-            <button
-              className="icon-button"
-              aria-label="Previous month"
-              onClick={() => change(-1)}
-            >
-              <ChevronLeft size={19} />
-            </button>
-            <button
-              className="secondary"
+            <IconAction icon={ChevronLeft} label="Previous month" onClick={() => change(-1)} />
+            <ActionButton icon={CalendarDays}
               onClick={() => {
                 setMonth(today.slice(0, 7));
                 setSelected(today);
               }}
             >
               Today
-            </button>
-            <button
-              className="icon-button"
-              aria-label="Next month"
-              onClick={() => change(1)}
-            >
-              <ChevronRight size={19} />
-            </button>
+            </ActionButton>
+            <IconAction icon={ChevronRight} label="Next month" onClick={() => change(1)} />
           </div>
         </div>
         <div className="calendar-grid">

@@ -80,22 +80,31 @@ export async function members(
 export async function recentVisits(
   db: Database,
   org_id: number,
+  page: number,
 ): Promise<PlatformDetails["recent_visits"]> {
   const rows = await db.visit.findMany({
     where: { org_id },
     orderBy: [{ scheduled_at: "desc" }, { id: "desc" }],
     take: 25,
+    skip: (page - 1) * 25,
     select: {
       id: true,
       scheduled_at: true,
       status: true,
       outcome: true,
+      review: true,
+      work_order_reference: true,
       workflow: { select: { name: true } },
+      employee: { select: { name: true } },
+      location: { select: { name: true, customer: { select: { name: true } } } },
     },
   });
-  return rows.map(({ workflow, scheduled_at, status, ...row }) => ({
+  return rows.map(({ workflow, employee, location, scheduled_at, status, ...row }) => ({
     ...row,
     visit_type: workflow.name,
+    employee: employee.name,
+    location: location.name,
+    customer: location.customer.name,
     scheduled_at: scheduled_at.toISOString(),
     status: status as VisitStatus,
   }));

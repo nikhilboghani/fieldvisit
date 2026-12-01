@@ -1,16 +1,126 @@
-import type { Visit, VisitRecord, VisitStatus } from "@fieldvisit/contracts";
+import type {
+  Assignment as FieldAssignment,
+  ChecklistItem,
+  Visit,
+  VisitRecord,
+  VisitStatus,
+  VisitExecution,
+  VisitPhoto,
+  VisitReportRow,
+} from "@fieldvisit/contracts";
 import type { Database } from "../../db.js";
+import type { Prisma } from "../../generated/prisma/client.js";
 import { branchAccess, HttpError, type User } from "../../http.js";
+import { visitFilters, visitPage, type VisitQuery } from "./visit-list.js";
+import { visibleAssignment, visibleSite } from "../workspace/access.js";
+import { hasSection } from "@fieldvisit/contracts/permissions";
+
+export const photoMetadata = { id: true, source: true, created_at: true } as const;
+export const toPhoto = (row: { id: number; source: string; created_at: Date }): VisitPhoto => ({
+  ...row, created_at: row.created_at.toISOString(), source: row.source as VisitPhoto["source"],
+});
+const locationFields = {
+  name: true,
+  address: true,
+  site_contact_name: true,
+  site_contact_phone: true,
+  arrival_instructions: true,
+  operating_hours: true,
+} as const;
+
+export async function assignedToAccount(
+  db: Database,
+  user: User,
+  query?: VisitQuery,
+) {
+  const activeAccount = { id: user.id, role: user.role, disabled_at: null };
+  const employee = await db.employee.findFirst({
+    where: {
+      org_id: user.org_id,
+      status: "Active",
+      account: activeAccount,
+    },
+    select: { id: true },
+  });
+  if (!employee)
+    throw new HttpError(403, "Your field employee access is inactive.");
+  const where = {
+      ...(query && await visitFilters(db, query, user)),
+      org_id: user.org_id,
+      employee_id: employee.id,
+      employee: { status: "Active", account: activeAccount },
+  };
+  const load = async (page?: { skip: number; take: number }): Promise<FieldAssignment[]> => {
+  const rows = await db.visit.findMany({
+    where,
+    ...page,
+    orderBy: [{ scheduled_at: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      scheduled_at: true,
+      duration: true,
+      priority: true,
+      status: true,
+      instructions: true,
+      work_order_reference: true,
+      checklist: true,
+      checklist_items: true,
+      requires_photo: true,
+      requires_signature: true,
+      photos: { select: photoMetadata, orderBy: { id: "asc" } },
+      version: true,
+      outcome: true,
+      verification: true,
+      review: true,
+      execution: true,
+      location: {
+        select: {
+          ...locationFields,
+          customer: { select: { name: true } },
+        },
+      },
+      workflow: { select: { name: true } },
+      branch: { select: { dispatch_contact_name: true, dispatch_phone: true } },
+    },
+  });
+  return rows.map(({ location: { name, address, customer, ...site }, branch: dispatch, workflow, scheduled_at, status, execution, photos, checklist_items, ...visit }) => visibleAssignment(user, {
+    ...visit,
+    scheduled_at: scheduled_at.toISOString(),
+    status: status as VisitStatus,
+    execution: execution as VisitExecution,
+    photos: photos.map(toPhoto),
+    location: name,
+    address,
+    customer: customer.name,
+    site,
+    dispatch,
+    checklist_items: checklist_items as unknown as ChecklistItem[],
+    workflow: workflow.name,
+  }));
+  };
+  return query ? visitPage(db, where, query, load) : load();
+}
 
 export async function list(db: Database, user: User): Promise<Visit[]> {
+  return loadVisits(db, user, workspaceScope(user));
+}
+function workspaceScope(user: User): Prisma.VisitWhereInput {
+  return { org_id: user.org_id, branch_id: user.branch_id ?? undefined };
+}
+export async function listPage(db: Database, user: User, query: VisitQuery) {
+  const where = { ...await visitFilters(db, query, user), ...workspaceScope(user) };
+  return visitPage(db, where, query, (page) => loadVisits(db, user, where, page));
+}
+async function loadVisits(db: Database, user: User, where: Prisma.VisitWhereInput, page?: { skip: number; take: number }): Promise<Visit[]> {
   const rows = await db.visit.findMany({
-    where: { org_id: user.org_id, branch_id: user.branch_id ?? undefined },
+    where,
+    ...page,
     orderBy: [{ scheduled_at: "asc" }, { id: "asc" }],
+    omit: { execution: true },
     include: {
       location: {
         select: {
-          name: true,
-          address: true,
+          ...locationFields,
           customer: { select: { id: true, name: true } },
         },
       },
@@ -19,17 +129,40 @@ export async function list(db: Database, user: User): Promise<Visit[]> {
       branch: { select: { name: true } },
     },
   });
-  return rows.map(({ location, employee, workflow, branch, ...visit }) => ({
+  return rows.map(({ location: { name, address, customer, ...site }, employee, workflow, branch, checklist_items, ...visit }) => visibleSite(user, {
     ...visit,
     scheduled_at: visit.scheduled_at.toISOString(),
     status: visit.status as VisitStatus,
-    location: location.name,
-    address: location.address,
-    customer_id: location.customer.id,
-    customer: location.customer.name,
+    location: name,
+    address,
+    customer_id: customer.id,
+    customer: customer.name,
+    site,
+    checklist_items: checklist_items as unknown as ChecklistItem[],
     employee: employee.name,
     workflow: workflow.name,
     branch: branch.name,
+  }));
+}
+export async function report(db: Database, user: User): Promise<VisitReportRow[]> {
+  const rows = await db.visit.findMany({
+    where: workspaceScope(user),
+    orderBy: [{ scheduled_at: "asc" }, { id: "asc" }],
+    select: {
+      id: true, employee_id: true, scheduled_at: true, status: true, outcome: true,
+      verification: true, review: true, work_order_reference: true, checklist_exception: true,
+      employee: { select: { name: true } },
+      workflow: { select: { name: true } },
+      location: { select: {
+        name: true, address: true,
+        customer: { select: { id: true, name: true, category: hasSection(user, "customers") } },
+      } },
+    },
+  });
+  return rows.map(({ scheduled_at, status, employee, workflow, location, ...row }) => ({
+    ...row, scheduled_at: scheduled_at.toISOString(), status: status as VisitStatus,
+    employee: employee.name, workflow: workflow.name, address: location.address, location: location.name,
+    customer_id: location.customer.id, customer: location.customer.name, customer_category: location.customer.category ?? "",
   }));
 }
 export async function find(db: Database, user: User, id: number, lock = false) {
@@ -105,10 +238,14 @@ interface Assignment {
   employee: number;
   workflow: number;
   checklist: string;
+  checklistItems: Prisma.InputJsonValue;
+  requiresPhoto: boolean;
+  requiresSignature: boolean;
   at: string;
   duration: number;
   priority: string;
   instructions: string;
+  workOrderReference: string;
   previousVisit?: number;
 }
 export const insert = (db: Database, user: User, visit: Assignment) =>
@@ -120,10 +257,14 @@ export const insert = (db: Database, user: User, visit: Assignment) =>
       employee_id: visit.employee,
       workflow_id: visit.workflow,
       checklist: visit.checklist,
+      checklist_items: visit.checklistItems,
+      requires_photo: visit.requiresPhoto,
+      requires_signature: visit.requiresSignature,
       scheduled_at: new Date(visit.at),
       duration: visit.duration,
       priority: visit.priority,
       instructions: visit.instructions,
+      work_order_reference: visit.workOrderReference,
       previous_visit_id: visit.previousVisit,
     },
     select: { id: true },
@@ -133,14 +274,15 @@ export function update(
   user: User,
   id: number,
   fields: Partial<
-    Pick<VisitRecord, "scheduled_at" | "status" | "employee_id" | "review">
-  >,
+    Pick<VisitRecord, "scheduled_at" | "status" | "employee_id" | "review" | "outcome" | "verification" | "work_order_reference" | "checklist_exception">
+  > & { execution?: VisitExecution },
 ) {
-  const { scheduled_at, ...data } = fields;
+  const { scheduled_at, execution, ...data } = fields;
   return db.visit.update({
     where: { id, org_id: user.org_id },
     data: {
       ...data,
+      ...(execution && { execution: execution as unknown as Prisma.InputJsonObject }),
       ...(scheduled_at ? { scheduled_at: new Date(scheduled_at) } : {}),
       version: { increment: 1 },
     },

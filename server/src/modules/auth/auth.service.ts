@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { requireAuthConfig } from "../../config.js";
-import { database, transaction } from "../../db.js";
+import { database, setTenant, transaction } from "../../db.js";
 import { email, HttpError, str, type User } from "../../http.js";
 import * as accounts from "./auth.repository.js";
 
@@ -102,6 +102,23 @@ export async function authenticate(
         403,
         "Your workspace access is disabled. Contact your workspace owner.",
       );
+    if (account.role === "technician") {
+      await setTenant(db, account.org_id);
+      if (account.employee_id === null)
+        throw new HttpError(403, "Your field employee access is inactive.");
+      const employee = await db.employee.findFirst({
+        where: {
+          id: account.employee_id,
+          org_id: account.org_id,
+          status: "Active",
+        },
+        select: { email: true },
+      });
+      if (!employee)
+        throw new HttpError(403, "Your field employee access is inactive.");
+      if (invitationCode && employee.email.toLowerCase() !== address)
+        throw new HttpError(403, "Ask your workspace owner for a new invitation.");
+    }
     if (body.revokeSessions === true)
       await accounts.deleteAccountSessions(db, account.id);
     return startSession(db, account.id, oldHash);

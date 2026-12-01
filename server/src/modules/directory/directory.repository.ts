@@ -3,14 +3,6 @@ import type { Database } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { HttpError, type User } from "../../http.js";
 
-export const ownerOnly = {
-  branches: true,
-  employees: true,
-  customers: false,
-  locations: false,
-  workflows: true,
-} satisfies Record<EntityKind, boolean>;
-
 const tables = {
   branches: Prisma.sql`fieldvisit.branches`,
   employees: Prisma.sql`fieldvisit.employees`,
@@ -110,9 +102,11 @@ export function save(db: Database, user: User, record: Write, id?: number) {
       return where
         ? db.location.update({ where, data: record.data, select })
         : db.location.create({ data: { ...record.data, org_id }, select });
-    case "workflows":
+    case "workflows": {
+      const data = { ...record.data, checklist_items: record.data.checklist_items.map((item) => ({ ...item })) };
       return where
-        ? db.workflow.update({ where, data: record.data, select })
-        : db.workflow.create({ data: { ...record.data, org_id }, select });
+        ? db.workflow.update({ where, data, select })
+        : db.workflow.create({ data: { ...data, org_id }, select });
+    }
   }
 }

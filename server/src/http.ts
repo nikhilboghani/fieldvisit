@@ -19,8 +19,20 @@ export class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    public fields?: Record<string, string>,
   ) {
     super(message);
+  }
+}
+export function fieldError(name: string, message: string) {
+  return new HttpError(400, message, { [name]: message });
+}
+export function validateField<T>(name: string, validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 400) throw fieldError(name, error.message);
+    throw error;
   }
 }
 export function currentUser(req: Request) {
@@ -32,8 +44,17 @@ export function requireUser(req: Request, _res: Response, next: NextFunction) {
   next();
 }
 export function requireWrite(user: User, ownerOnly = false) {
-  if (user.role === "viewer" || (ownerOnly && user.role !== "owner"))
+  if (user.role !== "owner" && (ownerOnly || user.role !== "manager"))
     throw new HttpError(403, "You do not have access to make this change.");
+}
+export function requireWorkspace(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) {
+  if (currentUser(req).role === "technician")
+    throw new HttpError(403, "Workspace management access is required.");
+  next();
 }
 export function branchAccess(user: User, branch: number) {
   if (user.branch_id !== null && user.branch_id !== branch)
@@ -62,6 +83,7 @@ export const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
       status === 500
         ? "FieldVisit could not complete the request."
         : error.message,
+    ...(status >= 400 && status < 500 && error.fields && { fields: error.fields }),
   });
 };
 export function str(
@@ -122,4 +144,10 @@ export function timeZone(value: unknown): string {
     throw new HttpError(400, "Time zone is invalid.");
   }
   return zone;
+}
+export function calendarDate(value: unknown, label: string) {
+  const day = str(value, label, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000") || new Date(day).toJSON()?.slice(0, 10) !== day)
+    throw new HttpError(400, `Choose a valid ${label.toLowerCase()}.`);
+  return day;
 }

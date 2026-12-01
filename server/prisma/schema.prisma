@@ -16,6 +16,10 @@ model Organization {
   id Int @id @default(autoincrement())
   name String
   timezone String @default("Asia/Kolkata")
+  business_profile Json @default("{}")
+  role_permissions Json @default("{}")
+  default_visit_duration Int @default(60)
+  default_geofence_radius Int @default(100)
   members Member[]
   branches Branch[]
   employees Employee[]
@@ -38,6 +42,7 @@ model Member {
   subject String? @unique @db.Uuid
   role String
   branch_id Int?
+  employee_id Int?
   invitation_hash String? @unique
   invitation_expires DateTime? @db.Timestamptz(6)
   disabled_at DateTime? @db.Timestamptz(6)
@@ -45,6 +50,8 @@ model Member {
   branch Branch? @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete: NoAction, onUpdate: NoAction)
   sessions Session[]
   platformAdmin PlatformAdmin?
+  employee Employee? @relation(fields:[org_id,employee_id], references:[org_id,id], onDelete: NoAction, onUpdate: NoAction)
+  @@unique([org_id,employee_id])
   @@map("users")
   @@schema("fieldvisit")
 }
@@ -65,6 +72,9 @@ model Branch {
   org_id Int
   name String
   address String @default("")
+  branch_code String?
+  dispatch_contact_name String @default("")
+  dispatch_phone String @default("")
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   members Member[]
   employees Employee[]
@@ -72,6 +82,7 @@ model Branch {
   visits Visit[]
   @@unique([org_id,id])
   @@unique([org_id,name])
+  @@unique([org_id,branch_code])
   @@map("branches")
   @@schema("fieldvisit")
 }
@@ -84,11 +95,14 @@ model Employee {
   email String @default("")
   phone String @default("")
   designation String @default("")
+  employee_code String?
   status String @default("Active")
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   visits Visit[]
+  account Member?
   @@unique([org_id,id])
+  @@unique([org_id,employee_code])
   @@map("employees")
   @@schema("fieldvisit")
 }
@@ -99,6 +113,8 @@ model Customer {
   branch_id Int
   name String
   contact String @default("")
+  customer_code String?
+  category String @default("")
   email String @default("")
   phone String @default("")
   status String @default("Active")
@@ -106,6 +122,7 @@ model Customer {
   branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   locations Location[]
   @@unique([org_id,id])
+  @@unique([org_id,customer_code])
   @@map("customers")
   @@schema("fieldvisit")
 }
@@ -116,6 +133,11 @@ model Location {
   customer_id Int
   name String
   address String
+  site_contact_name String @default("")
+  site_contact_phone String @default("")
+  arrival_instructions String @default("")
+  operating_hours String @default("")
+  status String @default("Active")
   latitude Float?
   longitude Float?
   radius Int @default(100)
@@ -134,6 +156,11 @@ model Workflow {
   description String @default("")
   duration Int @default(60)
   checklist String @default("")
+  checklist_items Json @default("[]")
+  default_priority String @default("Normal")
+  default_instructions String @default("")
+  requires_photo Boolean @default(false)
+  requires_signature Boolean @default(false)
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   visits Visit[]
   @@unique([org_id,id])
@@ -151,14 +178,20 @@ model Visit {
   workflow_id Int
   previous_visit_id Int?
   checklist String @default("")
+  checklist_items Json @default("[]")
+  checklist_exception Boolean @default(false)
+  requires_photo Boolean @default(false)
+  requires_signature Boolean @default(false)
   scheduled_at DateTime @db.Timestamptz(6)
   duration Int
   priority String @default("Normal")
   instructions String @default("")
+  work_order_reference String @default("")
   status String @default("Scheduled")
   outcome String @default("")
   verification String @default("")
   review String @default("")
+  execution Json @default("{}")
   version Int @default(1)
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
@@ -168,11 +201,26 @@ model Visit {
   previousVisit Visit? @relation("Replacement", fields:[org_id,previous_visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   replacements Visit[] @relation("Replacement")
   activity Activity[]
+  photos VisitPhoto[]
   followups Followup[]
   @@unique([org_id,id])
   @@index([org_id,branch_id,scheduled_at])
   @@index([org_id,employee_id,scheduled_at])
   @@map("visits")
+  @@schema("fieldvisit")
+}
+
+model VisitPhoto {
+  id Int @id @default(autoincrement())
+  org_id Int
+  visit_id Int
+  source String
+  mime String
+  content Bytes
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@index([org_id,visit_id,id])
+  @@map("visit_photos")
   @@schema("fieldvisit")
 }
 

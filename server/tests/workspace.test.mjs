@@ -20,6 +20,15 @@ await sql.exec(
 for (const migration of [
   "migrations/202611290002_account_access.sql",
   "migrations/202611290003_platform_admin.sql",
+  "migrations/202611300001_technician_access.sql",
+  "migrations/202611300002_visit_execution.sql",
+  "migrations/202611300003_visit_photos.sql",
+  "migrations/202611300004_visit_notifications.sql",
+  "migrations/202611300005_directory_details.sql",
+  "migrations/202611300006_structured_checklists.sql",
+  "migrations/202611300007_customer_site_profile.sql",
+  "migrations/202611300008_branch_dispatch.sql",
+  "migrations/202612010001_workspace_settings.sql",
   "runtime-role.sql",
 ])
   await sql.exec(
@@ -40,6 +49,7 @@ const identities = {
   manager: ["22222222-2222-4222-8222-222222222222", "manager@example.test"],
   other: ["33333333-3333-4333-8333-333333333333", "other@example.test"],
   platform: ["44444444-4444-4444-8444-444444444444", "platform@example.test"],
+  field: ["66666666-6666-4666-8666-666666666666", "field@example.test"],
   unverified: [
     "55555555-5555-4555-8555-555555555555",
     "unverified@example.test",
@@ -198,20 +208,41 @@ try {
   assert.equal(first.user.role, "owner");
   assert.equal(first.branches.length, 1);
   const branch = first.branches[0].id;
+  await request("/branches/" + branch, {
+    method: "PATCH", body: { name: first.branches[0].name, branch_code: "mumbai-main",
+      dispatch_contact_name: "Dispatch desk", dispatch_phone: "+91 22 1234 5678" },
+  });
   const { data: secondary } = await request("/branches", {
     body: { name: "Pune" },
     status: 201,
   });
   const { data: worker } = await request("/employees", {
-    body: { name: "Technician", branch_id: branch },
+    body: { name: "Technician", branch_id: branch, phone: "+91 22 1234 5678 ext 324", employee_code: "tech-014" },
     status: 201,
   });
+  const { data: invalidPhone } = await request("/employees", {
+    body: { name: "Invalid phone", branch_id: branch, phone: "jdsfsbsfjs" }, status: 400,
+  });
+  assert.ok(invalidPhone.fields.phone);
+  const { data: shortPhone } = await request("/customers", {
+    body: { name: "Invalid phone", branch_id: branch, phone: "12345" }, status: 400,
+  });
+  assert.ok(shortPhone.fields.phone);
+  const { data: duplicateCode } = await request("/employees", {
+    body: { name: "Another technician", branch_id: secondary.id, employee_code: "TECH-014" }, status: 409,
+  });
+  assert.ok(duplicateCode.fields.employee_code);
+  const employeeProfile = (await request("/workspace")).data.employees.find((row) => row.id === worker.id);
+  assert.equal(employeeProfile.phone, "+91 22 1234 5678 #324");
+  assert.equal(employeeProfile.employee_code, "TECH-014");
   const { data: customer } = await request("/customers", {
-    body: { name: "Factory", branch_id: branch },
+    body: { name: "Factory", branch_id: branch, customer_code: "CUST-FACTORY", category: "Industrial" },
     status: 201,
   });
   const { data: location } = await request("/locations", {
-    body: { customer_id: customer.id, name: "Main office", address: "Mumbai" },
+    body: { customer_id: customer.id, name: "Main office", address: "Mumbai", latitude: 19.076, longitude: 72.8777,
+      site_contact_name: "Site supervisor", site_contact_phone: "+91 98765 43210", arrival_instructions: "Enter Gate 2 and check in with security.",
+      operating_hours: "Mon–Fri 09:00–17:00" },
     status: 201,
   });
   const { data: workflow } = await request("/workflows", {
@@ -223,7 +254,13 @@ try {
     employee_id: worker.id,
     workflow_id: workflow.id,
     scheduled_at: "2027-02-12T04:30:00.000Z",
+    work_order_reference: "WO-2026-0142",
   };
+  const siteProfile = { customer_id: customer.id, name: "Main office", address: "Mumbai", latitude: 19.076, longitude: 72.8777 };
+  await request("/locations/" + location.id, { method: "PATCH", body: { ...siteProfile, status: "Inactive" } });
+  const { data: closedSite } = await request("/visits", { body: scheduled, status: 400 });
+  assert.ok(closedSite.fields.location_id);
+  await request("/locations/" + location.id, { method: "PATCH", body: { ...siteProfile, status: "Active" } });
   const { data: series } = await request("/visits", {
     body: { ...scheduled, occurrences: 2, interval_days: 7 },
     status: 201,
@@ -233,7 +270,7 @@ try {
   await request("/visits", { body: scheduled, status: 409 });
   await request("/workflows/" + workflow.id, {
     method: "PATCH",
-    body: { name: "Inspection", checklist: "New checklist" },
+    body: { name: "Inspection", checklist: "New checklist", requires_photo: true, requires_signature: true },
   });
   await request("/visits/" + visit, {
     method: "PATCH",
@@ -336,6 +373,81 @@ try {
   );
   assert.equal(managerWorkspace.visits.length, 0);
   await request("/visits/" + visit, { status: 404 });
+  await request("/organization", { method: "PATCH", body: { website: "javascript:alert(1)" }, useCookie: ownerCookie, status: 400 });
+  await request("/organization", {
+    method: "PATCH", useCookie: ownerCookie,
+    body: { legal_name: "Field Services Ltd", support_email: "help@example.test", tax_id: "TEST-TAX-123", default_geofence_radius: 140, default_visit_duration: 75 },
+  });
+  await database().organization.update({
+    where: { id: first.user.org_id },
+    data: { role_permissions: { manager: { sections: { visits: 2, notifications: 1 }, fields: { customerEmail: 2 } } } },
+  });
+  const managerBaseline = (await request("/workspace", { useCookie: ownerCookie })).data.accessPolicies.manager;
+  assert.deepEqual(managerBaseline, ownerWorkspace.accessPolicies.manager);
+  const restrictedManager = structuredClone(managerBaseline);
+  restrictedManager.sections.reports = [];
+  restrictedManager.sections.visits = ["view", "cancel"];
+  restrictedManager.fields.customerEmail = ["view", "add"];
+  restrictedManager.fields.customerPhone = [];
+  const managerPolicy = { previous: managerBaseline, policy: restrictedManager };
+  await request("/organization/permissions/manager", { method: "PATCH", body: managerPolicy, status: 403 });
+  await request("/organization/permissions/manager", { method: "PATCH", body: managerPolicy, useCookie: ownerCookie });
+  await request("/organization/permissions/manager", { method: "PATCH", body: managerPolicy, useCookie: ownerCookie, status: 409 });
+  const inflatedViewer = structuredClone(ownerWorkspace.accessPolicies.viewer);
+  inflatedViewer.sections.visits = ["view", "edit"];
+  await request("/organization/permissions/viewer", {
+    method: "PATCH", useCookie: ownerCookie, status: 400,
+    body: { previous: ownerWorkspace.accessPolicies.viewer, policy: inflatedViewer },
+  });
+  const missingImportPrerequisite = { ...restrictedManager, sections: { ...restrictedManager.sections, customers: ["view", "import"] } };
+  await request("/organization/permissions/manager", {
+    method: "PATCH", useCookie: ownerCookie, status: 400,
+    body: { previous: restrictedManager, policy: missingImportPrerequisite },
+  });
+  await request("/reports/visits", { status: 403 });
+  await request("/visits", { body: scheduled, status: 403 });
+  await request("/visits/" + visit, { method: "PATCH", body: { action: "edit-reference", version: 1 }, status: 403 });
+  await request("/visits/" + visit, { method: "PATCH", body: { action: "review", version: 1 }, status: 403 });
+  await request("/visits/" + visit, { method: "PATCH", body: { action: "cancel", version: 1, reason: "Cross-branch test" }, status: 404 });
+  const addedWithEmail = (await request("/customers", {
+    body: { name: "New customer with email", branch_id: secondary.id, email: "new@example.test" }, status: 201,
+  })).data;
+  const restrictedCustomer = (await request("/customers", {
+    body: { name: "Secondary customer", branch_id: secondary.id, email: "retained@example.test", phone: "+91 98765 43210" },
+    useCookie: ownerCookie, status: 201,
+  })).data;
+  const restrictedWorkspace = (await request("/workspace")).data;
+  const visibleCustomer = restrictedWorkspace.customers.find((row) => row.id === restrictedCustomer.id);
+  assert.deepEqual(restrictedWorkspace.user.permissions.sections.visits, ["view", "cancel"]);
+  assert.equal(restrictedWorkspace.customers.find((row) => row.id === addedWithEmail.id).email, "new@example.test");
+  assert.equal(restrictedWorkspace.companyProfile.legal_name, "Field Services Ltd");
+  assert.equal(restrictedWorkspace.companyProfile.tax_id, "");
+  assert.equal(restrictedWorkspace.accessPolicies, undefined);
+  assert.equal(visibleCustomer.email, "retained@example.test");
+  assert.equal(visibleCustomer.phone, "");
+  const customerPatch = { name: "Updated secondary customer", branch_id: secondary.id };
+  await request("/customers/" + restrictedCustomer.id, {
+    method: "PATCH", body: { ...customerPatch, email: "changed@example.test" }, status: 403,
+  });
+  await request("/customers/import", {
+    body: { branch_id: secondary.id, csv: "name,phone\nRestricted import,+91 91234 56789", confirm: true }, status: 403,
+  });
+  await request("/customers/" + restrictedCustomer.id, { method: "PATCH", body: customerPatch });
+  const afterCustomerPatch = (await request("/workspace", { useCookie: ownerCookie })).data;
+  const persistedCustomer = afterCustomerPatch.customers.find((row) => row.id === restrictedCustomer.id);
+  assert.equal(persistedCustomer.email, "retained@example.test");
+  assert.equal(persistedCustomer.phone, "+91 98765 43210");
+  assert.equal(afterCustomerPatch.companyProfile.tax_id, "TEST-TAX-123");
+  const defaultWorkflow = (await request("/workflows", {
+    body: { name: "Workspace default timing" }, useCookie: ownerCookie, status: 201,
+  })).data;
+  const defaultLocation = (await request("/locations", {
+    body: { name: "Workspace default radius", address: "Secondary branch", customer_id: restrictedCustomer.id },
+    useCookie: ownerCookie, status: 201,
+  })).data;
+  const defaultsWorkspace = (await request("/workspace", { useCookie: ownerCookie })).data;
+  assert.equal(defaultsWorkspace.workflows.find((row) => row.id === defaultWorkflow.id).duration, 75);
+  assert.equal(defaultsWorkspace.locations.find((row) => row.id === defaultLocation.id).radius, 140);
   await request("/employees", {
     body: { name: "Blocked", branch_id: secondary.id },
     status: 403,
@@ -414,19 +526,26 @@ try {
   await request("/auth/logout", { body: {} });
   await request("/workspace", { status: 401 });
   cookie = ownerCookie;
-  await transaction(
-    (db) =>
-      db.visit.update({
-        where: { id: series.ids[1] },
-        data: { status: "Missed" },
-      }),
-    first.user.org_id,
-  );
+  await transaction((db) => db.visit.update({
+    where: { id: series.ids[1] }, data: { scheduled_at: new Date(Date.now() + 86_400_000) },
+  }), first.user.org_id);
+  await request("/visits/" + series.ids[1], {
+    method: "PATCH",
+    body: { action: "mark-missed", version: 1, reason: "Employee did not arrive" },
+    status: 409,
+  });
+  await transaction((db) => db.visit.update({
+    where: { id: series.ids[1] }, data: { scheduled_at: new Date(Date.now() - 86_400_000) },
+  }), first.user.org_id);
+  await request("/visits/" + series.ids[1], {
+    method: "PATCH",
+    body: { action: "mark-missed", version: 1, reason: "Employee did not arrive" },
+  });
   const { data: replacement } = await request("/visits/" + series.ids[1], {
     method: "PATCH",
     body: {
       action: "reschedule",
-      version: 1,
+      version: 2,
       reason: "Rebook missed visit",
       scheduled_at: "2027-02-20T04:30:00.000Z",
     },
@@ -477,6 +596,347 @@ try {
     ),
   );
   await request("/visits/" + visit, { status: 404 });
+  cookie = ownerCookie;
+  const fieldProfile = {
+    name: "Field Employee",
+    email: identities.field[1],
+    branch_id: branch,
+  };
+  const { data: fieldEmployee } = await request("/employees", {
+    body: { ...fieldProfile, invite: true },
+    status: 201,
+  });
+  const fieldInviteBody = { role: "technician", employee_id: fieldEmployee.id };
+  await request("/employees", {
+    body: { ...fieldProfile, name: "Duplicate email employee", invite: true },
+    status: 409,
+  });
+  await request("/employees", {
+    body: { ...fieldProfile, name: "Missing email employee", email: "", invite: true },
+    status: 400,
+  });
+  const { data: fieldWorkspace } = await request("/workspace");
+  assert.ok(!fieldWorkspace.employees.some((employee) =>
+    ["Duplicate email employee", "Missing email employee"].includes(employee.name),
+  ));
+  const fieldInvite = fieldWorkspace.users.find(
+    (account) => account.employee_id === fieldEmployee.id,
+  );
+  assert.equal(fieldInvite.status, "Invited");
+  await request("/users", { body: fieldInviteBody, status: 409 });
+  await request("/assignments", { status: 403 });
+  const { data: renewedFieldInvite } = await request(
+    "/users/" + fieldInvite.id + "/invitation",
+    { body: {} },
+  );
+  await request("/auth/email", {
+    body: {
+      accessToken: "field",
+      invitation: new URL(fieldEmployee.invitation).searchParams.get("invite"),
+    },
+    useCookie: "",
+    status: 403,
+  });
+  const fieldLogin = await request("/auth/email", {
+    body: {
+      accessToken: "field",
+      invitation: new URL(renewedFieldInvite.invitation).searchParams.get("invite"),
+    },
+    useCookie: "",
+  });
+  cookie = fieldLogin.cookie;
+  assert.equal((await request("/session")).data.user.role, "technician");
+  assert.deepEqual((await request("/assignments")).data, []);
+  const { data: fieldVisit } = await request("/visits", {
+    body: {
+      ...scheduled,
+      employee_id: fieldEmployee.id,
+      instructions: "Use the side entrance",
+    },
+    status: 201,
+    useCookie: ownerCookie,
+  });
+  const { data: assignments } = await request("/assignments");
+  const technicianBaseline = ownerWorkspace.accessPolicies.technician;
+  const technicianView = structuredClone(technicianBaseline);
+  technicianView.sections.assignments = ["view"];
+  technicianView.fields.sitePhone = [];
+  technicianView.fields.dispatchContact = [];
+  const editTechnicians = (previous, policy) => request("/organization/permissions/technician", {
+    method: "PATCH", useCookie: ownerCookie, body: { previous, policy },
+  });
+  await editTechnicians(technicianBaseline, technicianView);
+  const [viewOnlyAssignment] = (await request("/assignments")).data;
+  assert.equal(viewOnlyAssignment.site.site_contact_phone, "");
+  assert.equal(viewOnlyAssignment.dispatch.dispatch_contact_name, "");
+  await request("/assignments/" + fieldVisit.ids[0], { method: "PATCH", body: { action: "check-in", version: 1 }, status: 403 });
+  await editTechnicians(technicianView, technicianBaseline);
+  const { data: pagedAssignments } = await request("/assignments?page=200&page_size=1");
+  assert.equal(pagedAssignments.page, 1);
+  assert.equal(pagedAssignments.total, 1);
+  assert.deepEqual(pagedAssignments.items.map((item) => item.id), fieldVisit.ids);
+  const { data: filteredAssignments } = await request("/assignments?date=2027-02-12");
+  assert.deepEqual(filteredAssignments.items.map((item) => item.id), fieldVisit.ids);
+  const { data: search } = await request("/visits?search=factory&page_size=1", { useCookie: ownerCookie });
+  assert.equal(search.total, 4);
+  assert.equal(search.items.length, 1);
+  const { data: next } = await request("/visits?search=factory&page_size=1&page=2", { useCookie: ownerCookie });
+  assert.notEqual(search.items[0].id, next.items[0].id);
+  await request("/visits?date=2027-02-30", { useCookie: ownerCookie, status: 400 });
+  await request("/visits?page_size=101", { useCookie: ownerCookie, status: 400 });
+  const { data: invalidCoordinates } = await request("/locations", {
+    body: { customer_id: customer.id, name: "Invalid", address: "Mumbai", latitude: 19.076 },
+    useCookie: ownerCookie, status: 400,
+  });
+  assert.ok(invalidCoordinates.fields.longitude);
+  const csv = 'name,phone,location,address\n"Acme, Inc.",+91 22 1234 5678,Warehouse,"12 Main Road, Pune"';
+  const importBody = { branch_id: branch, csv };
+  const { data: preview } = await request("/customers/import", { body: importBody, useCookie: ownerCookie });
+  assert.deepEqual(preview.rows[0].errors, []);
+  assert.equal(preview.imported, 0);
+  const { data: imported } = await request("/customers/import", { body: { ...importBody, confirm: true }, useCookie: ownerCookie, status: 201 });
+  assert.equal(imported.imported, 1);
+  const { data: duplicateImport } = await request("/customers/import", { body: { ...importBody, confirm: true }, useCookie: ownerCookie });
+  assert.equal(duplicateImport.imported, 0);
+  assert.equal(duplicateImport.rows[0].errors.length, 1);
+  const codedCustomers = "name,customer_code,category,location,address,operating_hours\nAcme,ACME-W,Industrial,West site,West Road,Mon–Fri\nAcme,ACME-E,Industrial,East site,East Road,By appointment";
+  const { data: codedImport } = await request("/customers/import", {
+    body: { branch_id: branch, csv: codedCustomers, confirm: true }, useCookie: ownerCookie, status: 201,
+  });
+  assert.equal(codedImport.imported, 2);
+  const { data: codedWorkspace } = await request("/workspace", { useCookie: ownerCookie });
+  const east = codedWorkspace.customers.find((row) => row.customer_code === "ACME-E");
+  assert.equal(east.category, "Industrial");
+  assert.equal(codedWorkspace.locations.find((row) => row.customer_id === east.id).operating_hours, "By appointment");
+  assert.deepEqual(assignments.map((assignment) => assignment.id), fieldVisit.ids);
+  assert.equal(assignments[0].instructions, "Use the side entrance");
+  assert.equal(assignments[0].checklist, "New checklist");
+  assert.equal(assignments[0].site.site_contact_name, "Site supervisor");
+  assert.equal(assignments[0].site.site_contact_phone, "+91 98765 43210");
+  assert.equal(assignments[0].site.operating_hours, "Mon–Fri 09:00–17:00");
+  assert.equal(assignments[0].dispatch.dispatch_contact_name, "Dispatch desk");
+  assert.match(assignments[0].site.arrival_instructions, /Gate 2/);
+  assert.equal(assignments[0].work_order_reference, "WO-2026-0142");
+  const { data: referenceSearch } = await request("/visits?search=wo-2026-0142", { useCookie: ownerCookie });
+  assert.ok(referenceSearch.items.some((item) => item.id === fieldVisit.ids[0]));
+  assert.ok((await request("/visits?search=cust-factory", { useCookie: ownerCookie })).data.items.some((item) => item.id === fieldVisit.ids[0]));
+  await request("/workspace", { status: 403 });
+  await request("/visits/" + visit, { status: 403 });
+  await request("/visits", { body: scheduled, status: 403 });
+  const executionPath = "/assignments/" + fieldVisit.ids[0];
+  const gps = (latitude = 19.076) => ({ latitude, longitude: 72.8777, accuracy: 12, captured_at: Date.now() });
+  await request("/assignments/" + visit, {
+    method: "PATCH", body: { action: "check-in", version: 1, position: gps() }, status: 404,
+  });
+  await request(executionPath, {
+    method: "PATCH", body: { action: "check-in", version: 1, position: gps(19.09) }, status: 422,
+  });
+  await request(executionPath, {
+    method: "PATCH", body: { action: "check-in", version: 1, position: gps() },
+  });
+  await request(executionPath, {
+    method: "PATCH", body: { action: "save", version: 1, completed_items: [] }, status: 409,
+  });
+  await request(executionPath, {
+    method: "PATCH", body: { action: "save", version: 2, completed_items: [0], notes: "Filter inspected" },
+  });
+  assert.equal((await request("/assignments")).data[0].execution.notes, "Filter inspected");
+  await request(executionPath, {
+    method: "PATCH", body: { action: "check-out", version: 3, position: gps(19.09), reason: "Checked out at the site gate" },
+  });
+  const report = { action: "submit", outcome: "Successfully completed", notes: "Filter inspected", customer_name: "Site supervisor" };
+  await request(executionPath, {
+    method: "PATCH", body: { ...report, version: 4, completed_items: [] }, status: 400,
+  });
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEOcAAAAASUVORK5CYII=", "base64");
+  const upload = (body, source = "camera") => fetch(base + "/api" + executionPath + "/photos?source=" + source, {
+    method: "POST", headers: { cookie, "Content-Type": "image/png" }, body,
+  });
+  const { data: missingSignature } = await request(executionPath, {
+    method: "PATCH", body: { ...report, version: 4, completed_items: [0] }, status: 400,
+  });
+  assert.ok(missingSignature.fields.signature_id);
+  const signatureUpload = await upload(png, "signature");
+  assert.equal(signatureUpload.status, 201);
+  const signature = await signatureUpload.json();
+  report.signature_id = signature.id;
+  const { data: missingPhoto } = await request(executionPath, {
+    method: "PATCH", body: { ...report, version: 4, completed_items: [0] }, status: 400,
+  });
+  assert.ok(missingPhoto.fields.photos);
+  assert.equal((await upload(Buffer.from("not a photo"))).status, 415);
+  const uploaded = await upload(png);
+  assert.equal(uploaded.status, 201);
+  const photo = await uploaded.json();
+  assert.equal(photo.source, "camera");
+  const noPhotoDeletion = { ...technicianBaseline, sections: { ...technicianBaseline.sections, assignments: ["view", "edit"] } };
+  await editTechnicians(technicianBaseline, noPhotoDeletion);
+  await request(executionPath + "/photos/" + photo.id, { method: "DELETE", body: {}, status: 403 });
+  assert.equal((await upload(png)).status, 201);
+  await editTechnicians(noPhotoDeletion, technicianBaseline);
+  await request(executionPath + "/photos/" + signature.id, { method: "DELETE", body: {}, status: 404 });
+  const disposable = (await request("/assignments")).data[0].photos.find((entry) => entry.source === "camera" && entry.id !== photo.id);
+  await request(executionPath + "/photos/" + disposable.id, { method: "DELETE", body: {} });
+  const photoPath = "/visits/" + fieldVisit.ids[0] + "/photos/" + photo.id;
+  const privatePhoto = await fetch(base + "/api" + photoPath);
+  assert.equal(privatePhoto.status, 401);
+  const ownerPhoto = await fetch(base + "/api" + photoPath, { headers: { cookie: ownerCookie } });
+  assert.equal(ownerPhoto.status, 200);
+  assert.deepEqual(Buffer.from(await ownerPhoto.arrayBuffer()), png);
+  const firstSubmission = { ...report, version: 4, completed_items: [0], request_id: "55555555-5555-4555-8555-555555555555" };
+  await request(executionPath, { method: "PATCH", body: firstSubmission });
+  await request(executionPath, { method: "PATCH", body: firstSubmission });
+  const reviewVisit = (version, review, reason) => request("/visits/" + fieldVisit.ids[0], {
+    method: "PATCH", body: { action: "review", version, review, reason }, useCookie: ownerCookie,
+  });
+  await reviewVisit(5, "Correction requested", "Add the filter type to the work notes");
+  assert.equal((await request("/assignments")).data[0].execution.review_note, "Add the filter type to the work notes");
+  await request(executionPath, {
+    method: "PATCH", body: { ...report, notes: "Paper filter inspected", version: 6, completed_items: [0] },
+  });
+  await reviewVisit(7, "Approved");
+  await request(executionPath, {
+    method: "PATCH", body: { ...report, version: 8, completed_items: [0] }, status: 409,
+  });
+  const reportLogin = await request("/auth/google", { body: { accessToken: "manager" }, useCookie: "" });
+  const reportCookie = reportLogin.cookie;
+  const viewerBaseline = ownerWorkspace.accessPolicies.viewer;
+  const reportOnly = structuredClone(viewerBaseline);
+  reportOnly.sections.visits = [];
+  reportOnly.sections.customers = [];
+  reportOnly.sections.notifications = ["view"];
+  reportOnly.fields.visitGps = [];
+  reportOnly.fields.visitPhotos = [];
+  reportOnly.fields.visitSignatures = [];
+  const editReportingRole = (previous, policy) => request("/organization/permissions/viewer", {
+    method: "PATCH", useCookie: ownerCookie, body: { previous, policy },
+  });
+  await editReportingRole(viewerBaseline, reportOnly);
+  await request("/notifications", { useCookie: reportCookie });
+  await request("/notifications/read", { method: "PATCH", body: { through: 1 }, useCookie: reportCookie, status: 403 });
+  const reportWorkspace = (await request("/workspace", { useCookie: reportCookie })).data;
+  assert.deepEqual(reportWorkspace.visits, []);
+  assert.deepEqual(reportWorkspace.customers, []);
+  await request("/visits/" + fieldVisit.ids[0], { useCookie: reportCookie, status: 403 });
+  const reportRows = (await request("/reports/visits", { useCookie: reportCookie })).data;
+  assert.ok(reportRows.some((row) => row.id === fieldVisit.ids[0]));
+  assert.ok(reportRows.every((row) => !("site" in row) && !("execution" in row) && row.customer_category === ""));
+  const limitedEvidence = { ...reportOnly, sections: { ...reportOnly.sections, visits: ["view"] } };
+  await editReportingRole(reportOnly, limitedEvidence);
+  const limitedRecord = (await request("/visits/" + fieldVisit.ids[0], { useCookie: reportCookie })).data;
+  assert.equal(limitedRecord.execution.check_in, undefined);
+  assert.equal(limitedRecord.execution.check_out, undefined);
+  assert.equal(limitedRecord.execution.acknowledgement.signature_id, undefined);
+  assert.equal(limitedRecord.execution.submissions[0].photo_ids, undefined);
+  assert.deepEqual(limitedRecord.photos, []);
+  assert.ok(!limitedRecord.activity.some((event) => ["Checked in", "Checked out", "Visit photo added", "Customer signature captured"].includes(event.action)));
+  await request(photoPath, { useCookie: reportCookie, status: 403 });
+  await request("/visits/" + fieldVisit.ids[0] + "/photos/" + signature.id, { useCookie: reportCookie, status: 403 });
+  await editReportingRole(limitedEvidence, viewerBaseline);
+  const platformVisitPath = `/platform/organizations/${first.user.org_id}/visits/${fieldVisit.ids[0]}`;
+  await request(platformVisitPath, { useCookie: ownerCookie, status: 403 });
+  const { data: ownerAudit } = await request(platformVisitPath, { useCookie: passwordLogin.cookie });
+  assert.equal(ownerAudit.execution.check_in.result, "Verified");
+  assert.equal(ownerAudit.execution.check_out.result, "Outside geofence");
+  assert.equal(ownerAudit.execution.acknowledgement.name, "Site supervisor");
+  assert.equal(ownerAudit.execution.acknowledgement.signature_id, signature.id);
+  assert.equal(ownerAudit.execution.submissions[0].notes, "Filter inspected");
+  assert.equal(ownerAudit.execution.submissions[1].notes, "Paper filter inspected");
+  const { data: inbox } = await request("/notifications");
+  assert.ok(inbox.items.some((notice) => notice.message.includes("assigned")));
+  assert.ok(inbox.items.some((notice) => notice.message.includes("Approved")));
+  await request("/notifications/read", { method: "PATCH", body: { through: inbox.items[0].id } });
+  assert.equal((await request("/notifications")).data.unread, 0);
+  assert.ok((await request("/notifications", { useCookie: ownerCookie })).data.items.some((notice) => notice.message.includes("ready for review")));
+  assert.equal((await request("/notifications", { useCookie: passwordLogin.cookie })).data.total, 0);
+  assert.deepEqual(ownerAudit.execution.submissions[0].photo_ids, [photo.id]);
+  await request(executionPath + "/photos/" + photo.id, { method: "DELETE", body: {}, status: 409 });
+  assert.deepEqual(ownerAudit.activity.slice(0, 3).map((row) => row.action), ["Approved", "Correction submitted", "Correction requested"]);
+  await request("/employees/" + fieldEmployee.id, {
+    body: { ...fieldProfile, status: "Inactive" },
+    method: "PATCH",
+    useCookie: ownerCookie,
+  });
+  await request("/assignments", { status: 403 });
+  await request("/auth/email", {
+    body: { accessToken: "field" },
+    useCookie: "",
+    status: 403,
+  });
+  await request("/users/" + fieldInvite.id, {
+    body: { action: "disable" },
+    method: "PATCH",
+    useCookie: ownerCookie,
+  });
+  await request("/assignments", { status: 401 });
+  cookie = ownerCookie;
+  const { data: self } = await request("/employees", {
+    body: { name: "Owner in the field", branch_id: branch, self: true }, status: 201,
+  });
+  assert.equal((await request("/session")).data.user.employee_id, self.id);
+  await request("/employees", {
+    body: { name: "Duplicate owner", branch_id: branch, self: true }, status: 409,
+  });
+  const template = {
+    name: "Pump service", default_priority: "High", default_instructions: "Bring a calibrated pressure gauge.",
+    checklist_items: [
+      { label: "Inspect valve", kind: "check", required: true },
+      { label: "Leak detected?", kind: "yes_no", required: true },
+      { label: "Pressure reading", kind: "number", required: true, unit: "bar", min: 2, max: 5 },
+      { label: "Additional observations", kind: "text", required: false },
+      { label: "Describe the leak", kind: "text", required: true, when: { item: 1, answer: true } },
+    ],
+  };
+  const { data: reversedRange } = await request("/workflows", {
+    body: { ...template, checklist_items: [{ ...template.checklist_items[2], min: 6 }] }, status: 400,
+  });
+  assert.ok(reversedRange.fields.checklist_max_0);
+  const { data: pump } = await request("/workflows", { body: template, status: 201 });
+  const { data: soloVisit } = await request("/visits", {
+    body: { ...scheduled, employee_id: self.id, workflow_id: pump.id }, status: 201,
+  });
+  await request("/workflows/" + pump.id, { method: "PATCH", body: { ...template, checklist_items: [] } });
+  const [solo] = (await request("/assignments")).data;
+  assert.equal(solo.checklist_items[2].unit, "bar");
+  assert.equal(solo.priority, "High");
+  assert.equal(solo.instructions, "Bring a calibrated pressure gauge.");
+  assert.deepEqual((await request("/assignments")).data.map((row) => row.id), soloVisit.ids);
+  await request("/visits/" + soloVisit.ids[0], {
+    method: "PATCH", body: { action: "edit-reference", version: 1, work_order_reference: "SR-209" },
+  });
+  assert.equal((await request("/assignments")).data[0].work_order_reference, "SR-209");
+  await request("/assignments/" + soloVisit.ids[0], {
+    method: "PATCH", body: { action: "check-in", version: 2, position: gps() },
+  });
+  const soloAction = (body, status = 200) => request("/assignments/" + soloVisit.ids[0], { method: "PATCH", body, status });
+  await soloAction({ action: "start-work", version: 3 });
+  await soloAction({ action: "save", version: 4, completed_items: [0], answers: { 1: false, 2: "0" }, notes: "Pressure below target" });
+  await soloAction({ action: "check-out", version: 5, position: gps() });
+  const soloReport = { action: "submit", version: 6, completed_items: [0], notes: "Inspected the pump", customer_name: "Site supervisor" };
+  const { data: missingReading } = await soloAction({ ...soloReport, outcome: "Successfully completed", answers: { 1: false } }, 400);
+  assert.ok(missingReading.fields.answer_2);
+  const { data: missingLeak } = await soloAction({ ...soloReport, outcome: "Successfully completed", answers: { 1: true, 2: 4 } }, 400);
+  assert.ok(missingLeak.fields.answer_4);
+  const { data: missingReason } = await soloAction({ ...soloReport, outcome: "Follow-up required" }, 400);
+  assert.ok(missingReason.fields.outcome_reason);
+  await soloAction({ ...soloReport, outcome: "Successfully completed" });
+  await request("/visits/" + soloVisit.ids[0], {
+    method: "PATCH", body: { action: "review", version: 7, review: "Correction requested", reason: "Add the repair handoff." },
+  });
+  const handoff = { action: "Replace the pressure regulator", due: "2027-03-01" };
+  await soloAction({ ...soloReport, version: 8, outcome: "Follow-up required", outcome_reason: "Pump ran below target pressure.",
+    answers: { 1: false, 2: 1.5 }, followup_action: handoff.action, followup_due: handoff.due });
+  const { data: reviewedPump } = await request("/visits/" + soloVisit.ids[0]);
+  assert.ok(reviewedPump.execution.started_at);
+  assert.equal(reviewedPump.execution.submissions[0].answers[1], false);
+  assert.equal(reviewedPump.execution.submissions[0].answers[2], 0);
+  assert.equal(reviewedPump.execution.answers[2], 1.5);
+  assert.deepEqual(reviewedPump.execution.followup_request, handoff);
+  const handoffBody = { visit_id: soloVisit.ids[0], ...handoff, from_request: true };
+  const firstFollowup = await request("/followups", { body: handoffBody, status: 201 });
+  const repeatFollowup = await request("/followups", { body: handoffBody, status: 201 });
+  assert.equal(firstFollowup.data.id, repeatFollowup.data.id);
+  assert.equal((await request("/workspace")).data.visits.find((item) => item.id === soloVisit.ids[0]).checklist_exception, true);
   await sql.exec("reset role");
   assert.equal(
     (
@@ -484,11 +944,11 @@ try {
         "select count(*)::int as total from fieldvisit.platform_access_log",
       )
     ).rows[0].total,
-    1,
+    2,
   );
   await sql.exec("set role fieldvisit_app");
   console.log(
-    "Passed: PostgreSQL migration and runtime role, Google and verified email sessions against a mock provider, idempotent platform seed and workspace access audit, tenant and branch isolation, invitations, recurring visits, conflicts, optimistic concurrency, checklist history, and follow-ups.",
+    "Passed: PostgreSQL migration and runtime role, Google and verified email sessions against a mock provider, idempotent platform seed and workspace access audit, tenant and branch isolation, invitations, recurring visits, conflicts, optimistic concurrency, checklist history, follow-ups, and technician assignment access.",
   );
 } finally {
   app.close();

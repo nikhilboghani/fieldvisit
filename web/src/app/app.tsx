@@ -1,24 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link, Navigate, useLocation, useNavigate, useNavigationType } from "react-router";
 import {
   Building2,
-  ChevronDown,
   ChevronRight,
+  Copy,
   LogOut,
   Menu,
+  RefreshCw,
 } from "lucide-react";
 import type { SessionUser, Visit, Workspace } from "@fieldvisit/contracts";
-import { emailAction, finishGoogle, getInvitation } from "../auth";
-import { Brand } from "../components/layout";
+import { hasSection } from "@fieldvisit/contracts/permissions";
+import { emailAction, finishGoogle, getInvitation, hasOAuthCallback, takeSignInReturn } from "../auth";
+import { ActionButton, Brand, Header } from "../components/layout";
 import { Dashboard } from "../dashboard";
 import { SignIn } from "../features/auth/sign-in";
+import { AccountSettings } from "../features/auth/account-settings";
 import { PlatformAdmin } from "../features/platform/platform-admin";
 import { Directory, entityPages } from "../features/directory/directory";
 import { Calendar, Visits } from "../features/visits/pages";
-import {
-  Followups,
-  Reports,
-  WorkspaceSettings,
-} from "../features/workspace/pages";
+import { Assignments } from "../features/visits/assignments";
+import { clearVisitDrafts } from "../features/visits/visit-draft";
+import { Notifications } from "../components/notifications";
+import { Followups, Reports } from "../features/workspace/pages";
+import { WorkspaceSettings } from "../features/workspace/settings";
 import {
   EntityForm,
   Modal,
@@ -29,9 +33,21 @@ import {
 } from "../forms";
 import { api, currentDay, errorText, initials } from "../lib";
 import {
+  canOpenPage,
+  canOpenSetting,
+  firstSetting,
+  homePath,
+  internalLocation,
+  legacyPath,
+  matchAppRoute,
   navigation,
   pageLabels,
-  route,
+  pagePaths,
+  readVisitFilters,
+  settingPaths,
+  signInPath,
+  visitPath,
+  visitsLocation,
   type Filters,
   type ModalState,
   type Page,
@@ -39,16 +55,20 @@ import {
 import "../styles.css";
 
 export function App() {
+  const location = useLocation();
+  const activePath = useRef(location.pathname);
+  const go = useNavigate();
+  const navigationType = useNavigationType();
+  const requested = matchAppRoute(location.pathname);
   const [session, setSession] = useState<{ user: SessionUser | null } | null>(
     null,
   );
   const [data, setData] = useState<Workspace | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [page, setPage] = useState(route);
   const [modal, setModal] = useState<ModalState | null>(null);
+  const [previewVisit, setPreviewVisit] = useState<Visit>();
   const [menu, setMenu] = useState(false);
-  const [filters, setFilters] = useState<Filters>({});
   async function refresh() {
     const result = await api<Workspace>("/workspace");
     setData(result);
@@ -58,7 +78,7 @@ export function App() {
     setError("");
     try {
       const result = await api<{ user: SessionUser | null }>("/session");
-      if (result.user) await refresh();
+      if (result.user && result.user.role !== "technician") await refresh();
       else setData(null);
       setSession(result);
     } catch (err) {
@@ -66,51 +86,72 @@ export function App() {
     }
   }
   useEffect(() => {
-    finishGoogle()
-      .then(load)
-      .catch(async (err) => {
+    async function start() {
+      if (!hasOAuthCallback) {
         await load();
-        setError(errorText(err));
-      });
-    const onNavigation = () => {
-      setPage(route());
-      setModal(null);
-      setMenu(false);
-    };
-    window.addEventListener("hashchange", onNavigation);
+        return;
+      }
+      const returnTo = takeSignInReturn();
+      let failure = "";
+      try { await finishGoogle(); }
+      catch (err) { failure = errorText(err); }
+      void go(signInPath, { replace: true, state: { returnTo } });
+      await load();
+      if (failure) setError(failure);
+    }
+    void start();
     const onSessionEnded = () => {
+      clearVisitDrafts();
       setData(null);
       setModal(null);
+      setPreviewVisit(undefined);
       setSession({ user: null });
       setError("Your session ended. Sign in again to continue.");
     };
     window.addEventListener("fieldvisit:session-ended", onSessionEnded);
     return () => {
-      window.removeEventListener("hashchange", onNavigation);
       window.removeEventListener("fieldvisit:session-ended", onSessionEnded);
     };
   }, []);
+  useEffect(() => {
+    activePath.current = location.pathname;
+    setModal(null);
+    setMenu(false);
+    if (navigationType === "PUSH" && requested.kind === "page" && requested.page !== "settings")
+      window.scrollTo(0, 0);
+  }, [location.pathname]);
+  useEffect(() => {
+    const title = requested.kind === "page" ? pageLabels[requested.page]
+      : requested.kind === "visit" ? "Visit details"
+      : requested.kind === "sign-in" ? "Sign in"
+      : requested.kind === "missing" ? "Page not found" : "";
+    document.title = title ? title + " | FieldVisit" : "FieldVisit";
+  }, [location.pathname]);
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(""), 3000);
     return () => clearTimeout(timer);
   }, [message]);
   function navigate(target: Page, options: Filters = {}) {
-    setFilters(options);
-    setMenu(false);
-    setPage(target);
-    setModal(null);
-    if (route() !== target || !location.hash) location.hash = target;
+    void go(target === "visits" ? visitsLocation(pagePaths.visits, options) : pagePaths[target]);
   }
   async function logout(everywhere = false) {
     await api(everywhere ? "/auth/logout-everywhere" : "/auth/logout", "POST");
+    clearVisitDrafts();
     setData(null);
     setSession({ user: null });
-    navigate("overview");
+    setPreviewVisit(undefined);
+    void go(signInPath, { replace: true });
     await load();
   }
   function onVisit(v?: Visit) {
-    if (v) setModal({ kind: "detail", id: v.id });
+    if (!v) return;
+    setPreviewVisit(v);
+    void go(visitPath(v.id), { state: { visitFrom: location.pathname + location.search } });
+  }
+  function closeVisit() {
+    if (visitFrom) void go(-1);
+    else void go({ pathname: pagePaths.visits, search: location.search }, { replace: true });
   }
   function open(kind: EntityFormKind, record?: Editable) {
     setModal({ kind, record });
@@ -133,15 +174,19 @@ export function App() {
       method,
       body,
     );
-    if (result.invitation)
-      setModal({ kind: "invitation", link: result.invitation });
-    else if (close)
-      setModal(
-        keepVisitId ? { kind: "detail", id: result.id ?? keepVisitId } : null,
-      );
+    if (activePath.current === location.pathname) {
+      if (result.invitation) setModal({ kind: "invitation", link: result.invitation });
+      else if (close) {
+        setModal(null);
+        if (keepVisitId && result.id && result.id !== keepVisitId)
+          void go(visitPath(result.id), { replace: true, state: location.state });
+      }
+    }
     setMessage("Changes saved.");
     try {
-      await refresh();
+      if (session?.user?.role === "technician")
+        setSession(await api<{ user: SessionUser | null }>("/session"));
+      else await refresh();
     } catch (err) {
       setError(errorText(err));
     }
@@ -153,21 +198,73 @@ export function App() {
         {error ? (
           <>
             <p role="alert">{error}</p>
-            <button className="secondary" onClick={load}>
+            <ActionButton icon={RefreshCw} onClick={load}>
               Try again
-            </button>
+            </ActionButton>
           </>
         ) : (
           <p>Loading workspace…</p>
         )}
       </div>
     );
-  if (!data || getInvitation() || emailAction)
-    return <SignIn error={error} onDismiss={load} />;
-  const canSchedule = data.user.role === "viewer" ? undefined : onNew;
-  const selectedVisit = data.visits.find(
-    (v) => modal?.kind === "detail" && v.id === modal.id,
-  );
+  const previousHash = requested.kind === "home" && legacyPath(location.hash);
+  if (previousHash)
+    return <Navigate replace to={{ pathname: previousHash, search: location.search }} />;
+  if (requested.kind === "redirect")
+    return <Navigate replace to={{ pathname: requested.to, search: location.search }} />;
+  const next = internalLocation(location.state?.returnTo);
+  if (getInvitation() || emailAction || !session.user) {
+    if (requested.kind !== "sign-in")
+      return <Navigate replace to={signInPath} state={{
+        returnTo: requested.kind === "home" ? undefined : location.pathname + location.search,
+      }} />;
+    return <SignIn error={error} onDismiss={load} returnTo={next && next.pathname + next.search} />;
+  }
+  const user = data?.user ?? session.user;
+  if (requested.kind === "home" || requested.kind === "sign-in")
+    return <Navigate replace to={(requested.kind === "sign-in" && next) || homePath(user)} />;
+  if (requested.kind === "missing")
+    return <RouteMessage title="Page not found" description="Check the address or return to your workspace." home={homePath(user)} />;
+  if (requested.kind === "page" && requested.page === "settings" && !requested.setting)
+    return <Navigate replace to={settingPaths[firstSetting(user)]} />;
+  const requestedPage = requested.kind === "visit" ? "visits" : requested.page;
+  const setting = requested.kind === "page" ? requested.setting : undefined;
+  const allowed = user.role === "technician"
+    ? requestedPage === "my-visits" || setting === "account"
+    : canOpenPage(user, requestedPage) && (!setting || canOpenSetting(user, setting));
+  if (!allowed)
+    return <RouteMessage title="Access restricted" description="Your role does not have access to this page." home={homePath(user)} />;
+  if (user.role === "technician")
+    return (
+      <>
+        {requestedPage === "settings" ? (
+          <div className="assignment-shell">
+            <header className="topbar"><Brand /><Link className="settings-return" to={pagePaths["my-visits"]}>Back to my visits</Link></header>
+            <main className="page settings-content">
+              <Header title="My account" description="Manage your profile and sign-in security." />
+              {error && <p className="form-error" role="alert">{error}</p>}
+              <AccountSettings user={user} save={save} logoutEverywhere={() => logout(true)} />
+            </main>
+          </div>
+        ) : <Assignments user={user} logout={logout} />}
+        {message && <div className="toast" role="status">{message}</div>}
+      </>
+    );
+  if (!data) return null;
+  const visitFrom = requested.kind === "visit" ? internalLocation(location.state?.visitFrom) : undefined;
+  const background = visitFrom && matchAppRoute(visitFrom.pathname);
+  const page = background?.kind === "page" && canOpenPage(user, background.page) ? background.page : requestedPage;
+  const filters = readVisitFilters(visitFrom?.search ?? location.search);
+  const canSchedule = hasSection(data.user, "visits", "add")
+    && (["customers", "employees", "workflows"] as const).every((section) => hasSection(data.user, section))
+    ? onNew : undefined;
+  const canViewVisits = hasSection(data.user, "visits");
+  const id = requested.kind === "visit" ? requested.id : undefined;
+  const storedVisit = data.visits.find((visit) => visit.id === id);
+  const openedVisit = visitFrom && previewVisit?.id === id ? previewVisit : undefined;
+  const selectedVisit = openedVisit && (!storedVisit || openedVisit.version > storedVisit.version)
+    ? openedVisit
+    : storedVisit;
   return (
     <div className="app-shell">
       {menu && (
@@ -193,19 +290,22 @@ export function App() {
             .filter(
               ([label]) => label !== "Platform" || data.user.platform_admin,
             )
+            .map(([label, items]) => [label, items.filter(([id]) => canOpenPage(data.user, id))] as const)
+            .filter(([, items]) => items.length > 0)
             .map(([label, items]) => (
               <div className="nav-group" key={label}>
                 <p>{label}</p>
                 {items.map(([id, name, Icon]) => (
-                  <button
+                  <Link
                     key={id}
+                    to={pagePaths[id]}
                     className={page === id ? "nav-active" : ""}
                     aria-current={page === id ? "page" : undefined}
-                    onClick={() => navigate(id)}
+                    onClick={() => setMenu(false)}
                   >
                     <Icon size={18} />
                     {name}
-                  </button>
+                  </Link>
                 ))}
               </div>
             ))}
@@ -222,6 +322,7 @@ export function App() {
                   owner: "Workspace owner",
                   manager: "Operations manager",
                   viewer: "Reporting user",
+                  technician: "Field employee",
                 }[data.user.role]
               }
             </small>
@@ -244,6 +345,7 @@ export function App() {
             <button
               className="icon-button menu-toggle"
               aria-label="Open navigation"
+              title="Open navigation"
               onClick={() => setMenu(true)}
             >
               <Menu size={21} />
@@ -252,32 +354,26 @@ export function App() {
             <ChevronRight size={14} />
             <strong>{pageLabels[page]}</strong>
           </div>
-          <button
-            className="top-profile"
-            onClick={() => navigate("settings")}
-            aria-label="Workspace settings"
-          >
-            <span className="avatar tiny tone-0">
-              {initials(data.user.name)}
-            </span>
-            <ChevronDown size={14} />
-          </button>
+          <div>
+            {hasSection(data.user, "notifications") && <Notifications key={data.user.id} user={data.user} />}
+            <Link className="top-profile" to={settingPaths.account} aria-label="My account" title="My account">
+              <span className="avatar tiny tone-0">{initials(data.user.name)}</span>
+            </Link>
+          </div>
         </header>
         <main className="page">
           {error && (
             <p className="form-error" role="alert">
               {error}{" "}
-              <button className="link-button" onClick={load}>
+              <ActionButton icon={RefreshCw} className="link-button" onClick={load}>
                 Refresh
-              </button>
+              </ActionButton>
             </p>
           )}
-          {page === "platform" &&
-            (data.user.platform_admin ? (
-              <PlatformAdmin />
-            ) : (
-              <p role="alert">Platform administrator access is required.</p>
-            ))}
+          {page === "platform" && <PlatformAdmin />}
+          {requested.kind === "visit" && !selectedVisit && (
+            <p className="form-error" role="alert">This visit couldn’t be found in your workspace.</p>
+          )}
           {page === "overview" && (
             <Dashboard
               data={data}
@@ -295,9 +391,16 @@ export function App() {
               onVisit={onVisit}
               onNew={canSchedule}
               filters={filters}
-              setFilters={setFilters}
+              setFilters={(nextFilters, replace) => {
+                void go(visitsLocation(pagePaths.visits, nextFilters), { replace });
+              }}
             />
           )}
+          {page === "my-visits" && (data.user.employee_id !== null ? (
+            <Assignments user={data.user} />
+          ) : (
+            <p>Link your sign-in from Employees → Add employee to work on your own visits.</p>
+          ))}
           {page === "calendar" && (
             <Calendar data={data} onVisit={onVisit} onNew={canSchedule} />
           )}
@@ -308,14 +411,16 @@ export function App() {
               data={data}
               open={open}
               onVisit={onVisit}
+              refresh={refresh}
             />
           )}
           {page === "followups" && (
             <Followups data={data} open={open} save={save} onVisit={onVisit} />
           )}
           {page === "reports" && <Reports data={data} onVisit={onVisit} />}
-          {page === "settings" && (
+          {page === "settings" && setting && (
             <WorkspaceSettings
+              section={setting}
               data={data}
               open={open}
               save={save}
@@ -324,7 +429,7 @@ export function App() {
           )}
         </main>
       </div>
-      {modal?.kind === "newVisit" && (
+      {modal?.kind === "newVisit" && canSchedule && (
         <VisitForm
           data={data}
           close={() => setModal(null)}
@@ -332,14 +437,16 @@ export function App() {
           prefill={modal.prefill}
         />
       )}
-      {modal?.kind === "detail" && selectedVisit && (
+      {!modal && requested.kind === "visit" && selectedVisit && canViewVisits && (
         <VisitDetail
           key={selectedVisit.id + ":" + selectedVisit.version}
           visit={selectedVisit}
           data={data}
-          close={() => setModal(null)}
+          close={closeVisit}
           save={save}
-          openFollowup={() => open("followups", { visit_id: selectedVisit.id })}
+          openFollowup={(request) => open("followups", {
+            visit_id: selectedVisit.id, followup_action: request?.action, followup_due: request?.due,
+          })}
         />
       )}
       {modal?.kind === "invitation" && (
@@ -355,8 +462,7 @@ export function App() {
             value={modal.link}
             onFocus={(e) => e.currentTarget.select()}
           />
-          <button
-            className="primary"
+          <ActionButton icon={Copy} className="primary"
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(modal.link);
@@ -367,12 +473,11 @@ export function App() {
             }}
           >
             Copy link
-          </button>
+          </ActionButton>
         </Modal>
       )}
       {modal &&
         modal.kind !== "newVisit" &&
-        modal.kind !== "detail" &&
         modal.kind !== "invitation" && (
           <EntityForm
             key={modal.kind}
@@ -389,5 +494,15 @@ export function App() {
         </div>
       )}
     </div>
+  );
+}
+
+function RouteMessage({ title, description, home }: { title: string; description: string; home: string }) {
+  return (
+    <main className="page route-message">
+      <Brand />
+      <Header title={title} description={description} />
+      <Link className="primary" to={home} replace>Return to workspace</Link>
+    </main>
   );
 }

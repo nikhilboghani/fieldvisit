@@ -2,12 +2,13 @@ import express from "express";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
-import { handleError, HttpError, requireUser } from "./http.js";
+import { handleError, HttpError, requireUser, requireWorkspace } from "./http.js";
 import { loadSession } from "./modules/auth/auth.controller.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { directoryRoutes } from "./modules/directory/directory.routes.js";
 import { platformRoutes } from "./modules/platform/platform.routes.js";
-import { visitRoutes } from "./modules/visits/visits.routes.js";
+import { assignmentRoutes, visitRoutes } from "./modules/visits/visits.routes.js";
+import { notificationRoutes } from "./modules/visits/notifications.js";
 import { workspaceRoutes } from "./modules/workspace/workspace.routes.js";
 
 const webDist = fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -45,10 +46,8 @@ export function createApp() {
       if (origin && !allowedOrigins.has(origin))
         throw new HttpError(403, "Invalid request origin.");
       if (
-        !req.is("application/json") ||
-        req.body === null ||
-        typeof req.body !== "object" ||
-        Array.isArray(req.body)
+        !(req.method === "POST" && /^\/assignments\/\d+\/photos\/?$/.test(req.path)) &&
+        (!req.is("application/json") || req.body === null || typeof req.body !== "object" || Array.isArray(req.body))
       )
         throw new HttpError(415, "Send a JSON object.");
     }
@@ -58,8 +57,9 @@ export function createApp() {
     res.json({ ok: true });
   });
   api.use(loadSession, authRoutes);
+  api.use(requireUser, assignmentRoutes, notificationRoutes);
   api.use(
-    requireUser,
+    requireWorkspace,
     directoryRoutes,
     visitRoutes,
     workspaceRoutes,

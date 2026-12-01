@@ -2,6 +2,12 @@ import type { RequestHandler } from "express";
 import type { EntityKind } from "@fieldvisit/contracts";
 import { currentUser, int } from "../../http.js";
 import { save } from "./directory.service.js";
+import { importCustomers } from "./customer-import.js";
+
+export const customerImport: RequestHandler = async (req, res) => {
+  const result = await importCustomers(currentUser(req), req.body);
+  res.status(result.imported ? 201 : 200).json(result);
+};
 
 export const create =
   (kind: EntityKind): RequestHandler =>

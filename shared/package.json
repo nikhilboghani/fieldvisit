@@ -7,6 +7,18 @@
   "exports": {
     ".": {
       "types": "./contracts.d.ts"
+    },
+    "./phone": {
+      "types": "./phone.d.ts",
+      "default": "./phone.js"
+    },
+    "./checklists": {
+      "types": "./checklists.d.ts",
+      "default": "./checklists.js"
+    },
+    "./permissions": {
+      "types": "./permissions.d.ts",
+      "default": "./permissions.js"
     }
   }
 }

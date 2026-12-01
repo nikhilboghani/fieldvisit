@@ -12,6 +12,8 @@ export async function team(db: Database, user: User): Promise<TeamAccount[]> {
       email: true,
       role: true,
       branch_id: true,
+      employee_id: true,
+      employee: { select: { branch_id: true } },
       subject: true,
       disabled_at: true,
       invitation_expires: true,
@@ -19,8 +21,9 @@ export async function team(db: Database, user: User): Promise<TeamAccount[]> {
   });
   const now = Date.now();
   return members.map(
-    ({ subject, disabled_at, invitation_expires, role, ...member }) => ({
+    ({ subject, disabled_at, invitation_expires, role, employee, ...member }) => ({
       ...member,
+      branch_id: employee?.branch_id ?? member.branch_id,
       role: role as User["role"],
       pending: subject === null,
       status: subject
@@ -73,6 +76,7 @@ export const createInvitation = (
   role: string,
   branch_id: number,
   hash: string,
+  employee_id?: number,
 ) =>
   db.member.create({
     data: {
@@ -81,6 +85,7 @@ export const createInvitation = (
       email,
       role,
       branch_id,
+      employee_id,
       ...invitationFields(hash),
     },
     select: { id: true },
@@ -90,19 +95,20 @@ export async function renewInvitation(
   user: User,
   id: number,
   hash: string,
+  profile?: { name: string; email: string; branch_id: number },
 ) {
   const [row] = await db.member.updateManyAndReturn({
     where: { id, org_id: user.org_id, subject: null },
-    data: invitationFields(hash),
+    data: { ...invitationFields(hash), ...profile },
     select: { id: true },
   });
   return row;
 }
 export async function lockMember(db: Database, user: User, id: number) {
   const [row] = await db.$queryRaw<
-    { subject: string | null; disabled_at: Date | null }[]
+    { subject: string | null; role: User["role"]; employee_id: number | null }[]
   >`
-    select subject,disabled_at from fieldvisit.users where org_id=${user.org_id} and id=${id} and role<>'owner' for update
+    select subject,role,employee_id from fieldvisit.users where org_id=${user.org_id} and id=${id} and role<>'owner' for update
   `;
   return row;
 }
@@ -125,17 +131,6 @@ export const setMemberRole = (
   db.member.update({
     where: { id },
     data: { role, branch_id },
-    select: { id: true },
-  });
-export const updateOrganization = (
-  db: Database,
-  user: User,
-  name: string,
-  timezone: string,
-) =>
-  db.organization.update({
-    where: { id: user.org_id },
-    data: { name, timezone },
     select: { id: true },
   });
 export const addFollowup = (

@@ -1,13 +1,17 @@
 import React, { useState, type ReactNode } from "react";
+import { Pagination, useLocalPage } from "./components/pagination";
+import { ActionButton, IconAction } from "./components/layout";
+import { hasSection } from "@fieldvisit/contracts/permissions";
 import {
   Activity,
   CalendarDays,
+  CalendarPlus,
   CheckCircle2,
   ChevronRight,
   ClipboardList,
   Clock3,
+  Eye,
   MapPin,
-  Plus,
   TriangleAlert,
   UserRound,
 } from "lucide-react";
@@ -44,21 +48,26 @@ export function Empty({
     </div>
   );
 }
-export function VisitTable({
+type VisitTableRow = Pick<Visit, "id" | "customer" | "address" | "work_order_reference" | "employee_id" | "employee" | "scheduled_at" | "workflow" | "status" | "checklist_exception">;
+
+export function VisitTable<Row extends VisitTableRow>({
   rows,
   user,
   onVisit,
   short = false,
+  filterKey = "",
 }: {
-  rows: Visit[];
+  rows: Row[];
   user: SessionUser;
-  onVisit: (visit: Visit) => void;
+  onVisit?: (visit: Row) => void;
   short?: boolean;
+  filterKey?: string;
 }) {
+  const page = useLocalPage(rows, filterKey);
   if (!rows.length)
     return <Empty text="No visits match this view." icon={CalendarDays} />;
   return (
-    <div className="table-scroll">
+    <><div className="table-scroll">
       <table>
         <thead>
           <tr>
@@ -67,20 +76,21 @@ export function VisitTable({
             <th>Scheduled</th>
             {!short && <th>Visit type</th>}
             <th>Status</th>
-            <th aria-label="Actions" />
+            {onVisit && <th>Actions</th>}
           </tr>
         </thead>
         <tbody>
-          {rows.map((v) => (
+          {page.items.map((v) => (
             <tr key={v.id}>
               <td>
-                <button className="text-row" onClick={() => onVisit(v)}>
+                {onVisit ? <button className="text-row" onClick={() => onVisit(v)}>
                   {v.customer}
-                </button>
+                </button> : <strong>{v.customer}</strong>}
                 <span className="cell-sub">
                   <MapPin size={12} />
                   {v.address}
                 </span>
+                {v.work_order_reference && <span className="cell-sub">{v.work_order_reference}</span>}
               </td>
               <td>
                 <div className="person">
@@ -107,21 +117,17 @@ export function VisitTable({
               {!short && <td>{v.workflow}</td>}
               <td>
                 <Badge>{v.status}</Badge>
+                {v.checklist_exception && <span className="cell-sub">Reading outside expected range</span>}
               </td>
-              <td>
-                <button
-                  className="icon-button"
-                  aria-label={"Open visit for " + v.customer}
-                  onClick={() => onVisit(v)}
-                >
-                  <ChevronRight size={17} />
-                </button>
-              </td>
+              {onVisit && <td className="table-actions">
+                <IconAction icon={Eye} label={`View visit for ${v.customer}`}
+                  onClick={() => onVisit(v)} />
+              </td>}
             </tr>
           ))}
         </tbody>
       </table>
-    </div>
+    </div><Pagination {...page.controls} label="Visits" /></>
   );
 }
 const groups: {
@@ -167,7 +173,7 @@ export function Dashboard({
   overview: (status: VisitStatus) => void;
   onNew?: () => void;
   onVisit: (visit: Visit) => void;
-  navigate: (page: "employees" | "visits") => void;
+  navigate: (page: "employees" | "visits" | "customers" | "workflows", options?: { review?: boolean }) => void;
 }) {
   const [range, setRange] = useState(7);
   const user = data.user;
@@ -197,6 +203,7 @@ export function Dashboard({
   );
   const activePeople = data.employees.filter((e) => e.status === "Active");
   const upcoming = todays.filter((v) => v.status === "Scheduled").slice(0, 3);
+  const forReview = data.visits.filter((visit) => ["Pending review", "Investigating"].includes(visit.review)).length;
   return (
     <>
       <div className="page-title">
@@ -213,12 +220,28 @@ export function Dashboard({
           </span>
           {onNew && (
             <button className="primary" onClick={onNew}>
-              <Plus size={17} />
+              <CalendarPlus size={17} aria-hidden="true" />
               New visit
             </button>
           )}
         </div>
       </div>
+      {user.role === "owner" && data.visits.length === 0 && (
+        <section className="panel">
+          <div className="section-head"><h2>Set up your first visit</h2></div>
+          <div className="detail-actions">
+            <button className="secondary" onClick={() => navigate("employees")}>1. Add yourself or an employee</button>
+            <button className="secondary" onClick={() => navigate("customers")}>2. Add a customer and site</button>
+            <button className="secondary" onClick={() => navigate("workflows")}>3. Create a visit type</button>
+            <ActionButton icon={CalendarPlus} onClick={onNew}>4. Schedule a visit</ActionButton>
+          </div>
+        </section>
+      )}
+      {forReview > 0 && hasSection(user, "visits", "review") && (
+        <div className="detail-actions"><ActionButton icon={ClipboardList} className="primary" onClick={() => navigate("visits", { review: true })}>
+          Review {forReview} {forReview === 1 ? "visit" : "visits"}
+        </ActionButton></div>
+      )}
       <section className="hero">
         <div className="hero-content">
           <div className="hero-eyebrow">

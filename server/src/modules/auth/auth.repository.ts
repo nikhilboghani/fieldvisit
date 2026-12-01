@@ -1,5 +1,6 @@
 import { setTenant, type Database } from "../../db.js";
 import type { User } from "../../http.js";
+import { resolvePermissions } from "@fieldvisit/contracts/permissions";
 
 export async function findSession(
   db: Database,
@@ -20,7 +21,8 @@ export async function findSession(
           email: true,
           role: true,
           branch_id: true,
-          organization: { select: { name: true, timezone: true } },
+          employee_id: true,
+          organization: { select: { name: true, timezone: true, role_permissions: true } },
           platformAdmin: { select: { user_id: true } },
         },
       },
@@ -33,6 +35,7 @@ export async function findSession(
     role: role as User["role"],
     organization: organization.name,
     timezone: organization.timezone,
+    permissions: resolvePermissions(role as User["role"], organization.role_permissions),
     platform_admin: Boolean(platformAdmin),
   };
 }

@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { MapPin, Search } from "lucide-react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { LoaderCircle, MapPin, Search, type LucideIcon } from "lucide-react";
 
 export function Brand() {
   return (
@@ -51,5 +51,46 @@ export function SearchBox({
         placeholder={placeholder}
       />
     </label>
+  );
+}
+
+export function IconAction({
+  icon,
+  label,
+  onClick,
+  danger = false,
+  busy = false,
+  disabled = false,
+}: {
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+}) {
+  const Icon = busy ? LoaderCircle : icon;
+  return (
+    <button type="button" className={`icon-button icon-action${danger ? " danger" : ""}`}
+      aria-label={label} title={label} aria-busy={busy || undefined}
+      disabled={disabled || busy} onClick={onClick}
+    >
+      <Icon size={17} aria-hidden="true" />
+    </button>
+  );
+}
+
+export function ActionButton({
+  icon: Icon,
+  className = "secondary",
+  type = "button",
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon }) {
+  return (
+    <button type={type} className={className} {...props}>
+      <Icon size={16} aria-hidden="true" />
+      {children}
+    </button>
   );
 }

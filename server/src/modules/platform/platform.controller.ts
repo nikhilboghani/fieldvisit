@@ -10,6 +10,16 @@ export const organization: RequestHandler = async (req, res) => {
     await platform.organization(
       currentUser(req),
       int(req.params.id, "Workspace"),
+      int(req.query.page ?? 1, "Page", 1, 100_000),
     ),
   );
+};
+export const visit: RequestHandler = async (req, res) => {
+  res.json(await platform.visit(
+    currentUser(req), int(req.params.id, "Workspace"), int(req.params.visit, "Visit"),
+  ));
+};
+export const photo: RequestHandler = async (req, res) => {
+  const result = await platform.photo(currentUser(req), int(req.params.id, "Workspace"), int(req.params.visit, "Visit"), int(req.params.photo, "Photo"));
+  res.type(result.mime).send(Buffer.from(result.content));
 };
