@@ -4,6 +4,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { mock } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 
@@ -110,6 +111,7 @@ const oauth = http
 await once(oauth, "listening");
 process.env.SUPABASE_URL = "http://127.0.0.1:" + oauth.address().port;
 process.env.SUPABASE_PUBLISHABLE_KEY = "test-key";
+process.env.GEOAPIFY_API_KEY = "autocomplete-test-key";
 try {
   await sql.exec("reset role");
   const seed = promisify(execFile);
@@ -147,6 +149,7 @@ try {
   throw error;
 }
 const { createApp } = await import("../src/app.ts");
+const { config } = await import("../src/config.ts");
 const { database, transaction } = await import("../src/db.ts");
 const app = createApp().listen(0, "127.0.0.1");
 await once(app, "listening");
@@ -372,6 +375,11 @@ try {
     [secondary.id],
   );
   assert.equal(managerWorkspace.visits.length, 0);
+  assert.ok(managerWorkspace.customers.every((row) => row.branch_id === secondary.id));
+  assert.ok(managerWorkspace.employees.every((row) => row.branch_id === secondary.id));
+  assert.ok(managerWorkspace.locations.every((row) => managerWorkspace.customers.some((customer) => customer.id === row.customer_id)));
+  await request("/locations", { body: { name: "Outside branch", customer_id: customer.id, address: "Test" }, status: 404 });
+  await request("/visits", { body: scheduled, status: 404 });
   await request("/visits/" + visit, { status: 404 });
   await request("/organization", { method: "PATCH", body: { website: "javascript:alert(1)" }, useCookie: ownerCookie, status: 400 });
   await request("/organization", {
@@ -523,6 +531,37 @@ try {
   });
   cookie = second.cookie;
   await request("/visits/" + visit, { status: 404 });
+  const { data: otherWorkspace } = await request("/workspace");
+  assert.ok(otherWorkspace.branches.every((row) => row.org_id === otherWorkspace.user.org_id));
+  assert.deepEqual(otherWorkspace.customers, []);
+  assert.deepEqual(otherWorkspace.locations, []);
+  assert.deepEqual(otherWorkspace.employees, []);
+  assert.deepEqual(otherWorkspace.workflows, []);
+  const otherBranch = otherWorkspace.branches[0].id;
+  await request("/customers", { body: { name: "Foreign branch", branch_id: branch }, status: 404 });
+  await request("/locations", { body: { name: "Foreign customer", customer_id: customer.id, address: "Test" }, status: 404 });
+  const { data: otherCustomer } = await request("/customers", {
+    body: { name: "Other customer", branch_id: otherBranch, org_id: first.user.org_id }, status: 201,
+  });
+  const { data: otherLocation } = await request("/locations", {
+    body: { name: "Other site", customer_id: otherCustomer.id, address: "Test" }, status: 201,
+  });
+  const { data: otherEmployee } = await request("/employees", {
+    body: { name: "Other employee", branch_id: otherBranch }, status: 201,
+  });
+  const { data: otherType } = await request("/workflows", { body: { name: "Other visit type" }, status: 201 });
+  const { data: originalWorkspace } = await request("/workspace", { useCookie: ownerCookie });
+  assert.ok(["branches", "customers", "locations", "employees", "workflows"].every((kind) =>
+    originalWorkspace[kind].every((row) => row.org_id === originalWorkspace.user.org_id)));
+  for (const body of [
+    { ...scheduled, location_id: otherLocation.id },
+    { ...scheduled, employee_id: otherEmployee.id },
+    { ...scheduled, workflow_id: otherType.id },
+  ]) await request("/visits", { body, useCookie: ownerCookie, status: 404 });
+  const { data: mismatchedCustomer } = await request("/visits", {
+    body: { ...scheduled, customer_id: otherCustomer.id }, useCookie: ownerCookie, status: 400,
+  });
+  assert.ok(mismatchedCustomer.fields.customer_id);
   await request("/auth/logout", { body: {} });
   await request("/workspace", { status: 401 });
   cookie = ownerCookie;
@@ -937,6 +976,112 @@ try {
   const repeatFollowup = await request("/followups", { body: handoffBody, status: 201 });
   assert.equal(firstFollowup.data.id, repeatFollowup.data.id);
   assert.equal((await request("/workspace")).data.visits.find((item) => item.id === soloVisit.ids[0]).checklist_exception, true);
+
+  const mapLink = "/locations/pin-from-link?link=";
+  const liveFetch = globalThis.fetch;
+  const provider = mock.method(globalThis, "fetch", (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === "photon.komoot.io") {
+      assert.equal(url.pathname, "/api/");
+      assert.equal(url.searchParams.get("q"), "Ahmedabad Junction");
+      return Promise.resolve(Response.json({ features: [
+        { geometry: { coordinates: [72.601, 23.0263] }, properties: { name: "Ahmedabad Junction", state: "Gujarat" } },
+      ] }));
+    }
+    if (url.hostname !== "api.geoapify.com") return liveFetch(input, options);
+    assert.equal(url.pathname, "/v1/geocode/autocomplete");
+    assert.equal(url.searchParams.get("text"), "Andheri");
+    assert.equal(url.searchParams.get("apiKey"), "autocomplete-test-key");
+    return Promise.resolve(Response.json({ results: [
+      { lat: 19.076, lon: 72.8777, formatted: "Andheri, Mumbai" },
+      { lat: 999, lon: 72.9, formatted: "Invalid point" },
+    ] }));
+  });
+  const configuredKey = config.geocodingKey;
+  const secure = config.secure;
+  try {
+    const searchAddress = "/locations/pin-search?address=";
+    assert.deepEqual((await request(searchAddress + "An")).data, []);
+    assert.deepEqual((await request(searchAddress + "Andheri")).data, [
+      { latitude: 19.076, longitude: 72.8777, label: "Andheri, Mumbai" },
+    ]);
+    await request(searchAddress + "Andheri", { useCookie: reportCookie, status: 403 });
+    config.geocodingKey = undefined;
+    config.secure = false;
+    assert.deepEqual((await request(searchAddress + "Ahmedabad%20Junction")).data, [
+      { latitude: 23.0263, longitude: 72.601, label: "Ahmedabad Junction, Gujarat" },
+    ]);
+    config.secure = true;
+    await request(searchAddress + "Ahmedabad%20Junction", { status: 503 });
+  } finally {
+    config.geocodingKey = configuredKey;
+    config.secure = secure;
+    provider.mock.restore();
+  }
+  const google = "https://www.google.com/maps/place/Entrance/@19.1,72.9,17z/data=!3d19.076!4d72.8777";
+  assert.deepEqual((await request(mapLink + encodeURIComponent(google))).data, { latitude: 19.076, longitude: 72.8777 });
+  await request(mapLink + encodeURIComponent("https://example.org/?q=19.076,72.8777"), { status: 422 });
+  await request(mapLink + encodeURIComponent(google), { useCookie: reportCookie, status: 403 });
+  const { data: unpinnedSite } = await request("/locations", {
+    body: { customer_id: customer.id, name: "Gate survey", address: "Mumbai", radius: 100 }, status: 201,
+  });
+  const fieldAtGate = (scheduled_at) => request("/visits", {
+    body: { ...scheduled, scheduled_at, location_id: unpinnedSite.id, employee_id: self.id }, status: 201,
+  });
+  const firstPinVisit = (await fieldAtGate("2027-03-02T04:30:00.000Z")).data.ids[0];
+  const assignmentFor = async (id) => (await request("/assignments")).data.find((item) => item.id === id);
+  const pinDecision = (id, action, version, status = 200, useCookie = ownerCookie) => request(`/visits/${id}/site-pin`, {
+    method: "PATCH", body: { action, version }, status, useCookie,
+  });
+  const arrive = (id, position, status = 200) => request(`/assignments/${id}`, {
+    method: "PATCH", body: { action: "check-in", version: 1, suggest_site_pin: true, position }, status,
+  });
+  assert.equal((await assignmentFor(firstPinVisit)).site_pin_needed, true);
+  await arrive(firstPinVisit, { ...gps(), accuracy: 300 }, 422);
+  await arrive(firstPinVisit, gps());
+  assert.equal((await assignmentFor(firstPinVisit)).verification, "Location pending review");
+  await request(`/assignments/${firstPinVisit}`, {
+    method: "PATCH", body: { action: "check-out", version: 2, position: gps() },
+  });
+  assert.ok((await request("/visits?review=true&search=gate+survey")).data.items.some((row) => row.id === firstPinVisit));
+  await pinDecision(firstPinVisit, "approve", 3, 403, reportCookie);
+  await pinDecision(firstPinVisit, "approve", 2, 409);
+  const secondPinVisit = (await fieldAtGate("2027-03-03T04:30:00.000Z")).data.ids[0];
+  await arrive(secondPinVisit, gps(19.08));
+  await pinDecision(firstPinVisit, "approve", 3);
+  await pinDecision(secondPinVisit, "approve", 2, 409);
+  await pinDecision(secondPinVisit, "dismiss", 2);
+  const reviewedArrival = await assignmentFor(firstPinVisit);
+  assert.equal(reviewedArrival.execution.site_pin_review.status, "Approved");
+  assert.equal(reviewedArrival.execution.check_in.result, "Site coordinates missing");
+  assert.equal(reviewedArrival.verification, "Location exception");
+  assert.equal((await assignmentFor(secondPinVisit)).execution.site_pin_review.status, "Dismissed");
+  assert.ok(!(await request("/visits?review=true&search=gate+survey")).data.items.some((row) => row.id === firstPinVisit));
+  const nextPinVisit = (await fieldAtGate("2027-03-04T04:30:00.000Z")).data.ids[0];
+  assert.equal((await assignmentFor(nextPinVisit)).site_pin_needed, false);
+  await arrive(nextPinVisit, gps());
+  assert.equal((await assignmentFor(nextPinVisit)).verification, "Verified");
+
+  const returnBody = { ...scheduled, return_from: soloVisit.ids[0], employee_id: self.id, scheduled_at: "2027-03-05T04:30:00.000Z" };
+  await request("/visits", { body: { ...returnBody, location_id: unpinnedSite.id }, status: 400 });
+  await request("/visits", { body: { ...returnBody, occurrences: 2, interval_days: 1 }, status: 400 });
+  await request("/visits", { body: { ...returnBody, return_from: nextPinVisit }, status: 409 });
+  await request("/visits", { body: returnBody, useCookie: reportCookie, status: 403 });
+  const { data: returnVisit } = await request("/visits", { body: returnBody, status: 201 });
+  const savedReturn = (await request("/workspace")).data.visits.find((item) => item.id === returnVisit.ids[0]);
+  assert.equal(savedReturn.previous_visit_id, soloVisit.ids[0]);
+  assert.ok((await request("/visits/" + soloVisit.ids[0])).data.activity.some((item) => item.action === "Return visit scheduled"));
+  await request("/visits", { body: returnBody, status: 409 });
+  await request("/visits/" + savedReturn.id, {
+    method: "PATCH", body: { action: "cancel", reason: "Customer needs a new date", version: savedReturn.version },
+  });
+  const { data: rebooked } = await request("/visits", {
+    body: { ...returnBody, return_from: savedReturn.id, scheduled_at: "2027-03-06T04:30:00.000Z" }, status: 201,
+  });
+  const afterRebook = (await request("/workspace")).data.visits;
+  assert.equal(afterRebook.find((item) => item.id === savedReturn.id).status, "Cancelled");
+  assert.equal(afterRebook.find((item) => item.id === rebooked.ids[0]).previous_visit_id, savedReturn.id);
+
   await sql.exec("reset role");
   assert.equal(
     (

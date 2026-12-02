@@ -5,6 +5,18 @@ import { api, errorText } from "../lib";
 
 const size = 25;
 
+export function rowNumber(index: number, controls: { page: number; pageSize: number }) {
+  return (controls.page - 1) * controls.pageSize + index + 1;
+}
+
+export function RowNumberHeading() {
+  return <th scope="col" className="row-number">Sr. No.</th>;
+}
+
+export function RowNumber({ value }: { value: number }) {
+  return <td role="cell" className="row-number">{value}</td>;
+}
+
 export function Pagination({ page, pageSize, total, change, label = "Records" }: {
   page: number;
   pageSize: number;
@@ -33,8 +45,9 @@ export function usePageNumber(key: string) {
   };
 }
 
-export function useLocalPage<T>(rows: T[], key = "") {
-  const selection = usePageNumber(key);
+export function useLocalPage<T>(rows: T[], key = "", controlled?: ReturnType<typeof usePageNumber>) {
+  const local = usePageNumber(key);
+  const selection = controlled ?? local;
   const page = Math.min(selection.page, Math.max(1, Math.ceil(rows.length / size)));
   return {
     items: rows.slice((page - 1) * size, page * size),

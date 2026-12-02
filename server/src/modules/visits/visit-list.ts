@@ -29,7 +29,10 @@ export async function visitFilters(db: Database, query: VisitQuery, user: User):
     where.scheduled_at = { gte: window.start, lt: window.end };
   }
   if (query.status) where.status = query.status;
-  if (query.review) where.review = { in: ["Pending review", "Investigating"] };
+  if (query.review) where.AND = [{ OR: [
+    { review: { in: ["Pending review", "Investigating"] } },
+    { verification: "Location pending review" },
+  ] }];
   if (query.search) {
     const term = { contains: query.search.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const };
     const customer: Prisma.CustomerWhereInput[] = [{ name: term }];

@@ -3,8 +3,9 @@ import { Download, Eye, Plus } from "lucide-react";
 import type { VisitReportRow, Workspace } from "@fieldvisit/contracts";
 import { hasSection } from "@fieldvisit/contracts/permissions";
 import type { Open, VisitLink } from "../../app/navigation";
-import { Header, IconAction } from "../../components/layout";
-import { Pagination, useLocalPage } from "../../components/pagination";
+import { ClearFilters, Header, IconAction } from "../../components/layout";
+import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
+import { SearchableSelect } from "../../components/searchable-select";
 import { Badge, Empty, VisitTable } from "../../dashboard";
 import { Field, Pick, type Save } from "../../forms";
 import {
@@ -72,6 +73,7 @@ export function Followups({
             <table>
               <thead>
                 <tr>
+                  <RowNumberHeading />
                   <th>Required action</th>
                   <th>Customer</th>
                   <th>Due date</th>
@@ -81,10 +83,11 @@ export function Followups({
                 </tr>
               </thead>
               <tbody>
-                {page.items.map((f) => {
+                {page.items.map((f, index) => {
                   const visit = relatedVisits.get(f.visit_id);
                   return (
                     <tr key={f.id}>
+                      <RowNumber value={rowNumber(index, page.controls)} />
                       <td>
                         {canOpenVisit && visit
                           ? <button className="text-row" onClick={() => onVisit(visit)}>{f.action}</button>
@@ -108,21 +111,18 @@ export function Followups({
                       </td>
                       {(canEdit || canCancel) && (
                         <td>
-                          <select
-                            aria-label={"Status for " + f.action}
+                          <SearchableSelect
+                            label={"Status for " + f.action}
                             value={f.status}
                             disabled={!canEdit && f.status === "Cancelled"}
                             onChange={(e) => update(f.id, e.target.value)}
-                          >
-                            {[
+                            options={[
                               "Open",
                               "In progress",
                               "Completed",
                               "Cancelled",
-                            ].filter((status) => status === f.status || (status === "Cancelled" ? canCancel : canEdit)).map((s) => (
-                              <option key={s}>{s}</option>
-                            ))}
-                          </select>
+                            ].filter((status) => status === f.status || (status === "Cancelled" ? canCancel : canEdit))}
+                          />
                         </td>
                       )}
                       {canOpenVisit && <td className="table-actions">
@@ -165,6 +165,15 @@ export function Reports({
     return () => { active = false; };
   }, [data]);
   const invalidDates = Boolean(from && to && from > to);
+  const filterKey = JSON.stringify([from, to, employee, customer, category, report]);
+  function clearFilters() {
+    setFrom("");
+    setTo("");
+    setEmployee("");
+    setCustomer("");
+    setCategory("");
+    setReport("visits");
+  }
   const employees = new Map(records?.map((row) => [row.employee_id, row.employee]));
   const customers = new Map(records?.map((row) => [row.customer_id, row.customer]));
   const categories = [...new Set(records?.map((row) => row.customer_category).filter(Boolean))].sort();
@@ -177,7 +186,7 @@ export function Reports({
       (!employee || Number(employee) === v.employee_id) &&
       (!customer || Number(customer) === v.customer_id) &&
       (!category || v.customer_category === category) &&
-      (report !== "exceptions" || v.status === "Missed" || v.verification === "Location exception" || v.checklist_exception ||
+      (report !== "exceptions" || v.status === "Missed" || ["Location exception", "Location pending review"].includes(v.verification) || v.checklist_exception ||
         v.review === "Investigating" || Boolean(v.outcome && v.outcome !== "Successfully completed"))
     );
   });
@@ -225,6 +234,7 @@ export function Reports({
             value={category} onChange={(event) => setCategory(event.target.value)} />}
           <Pick label="Report" options={[["visits", "Visit records"], ["performance", "Employee performance"], ["exceptions", "Exceptions"]]}
             value={report} onChange={(event) => setReport(event.target.value)} />
+          <ClearFilters active={Boolean(from || to || employee || customer || category || report !== "visits")} onClear={clearFilters} />
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
         {!records && !error && <p className="settings-link" role="status">Loading report…</p>}
@@ -242,8 +252,8 @@ export function Reports({
             </div>
           ))}
         </div>
-        {report === "performance" && <PerformanceReport rows={rows} />}
-        <VisitTable rows={rows} user={data.user} onVisit={hasSection(data.user, "visits") ? (row) => onVisit(visits.get(row.id)) : undefined} filterKey={`${from}:${to}:${employee}:${customer}:${category}:${report}`} /></>}
+        {report === "performance" && <PerformanceReport key={filterKey} rows={rows} />}
+        <VisitTable rows={rows} user={data.user} onVisit={hasSection(data.user, "visits") ? (row) => onVisit(visits.get(row.id)) : undefined} filterKey={filterKey} /></>}
       </section>
     </>
   );
@@ -260,7 +270,9 @@ function PerformanceReport({ rows }: { rows: VisitReportRow[] }) {
   const page = useLocalPage([...summary].sort(([, a], [, b]) => a.name.localeCompare(b.name)));
   if (!page.items.length) return null;
   return <><div className="table-scroll"><table aria-label="Employee performance">
-    <thead><tr><th>Employee</th><th>Assigned</th><th>Completed</th><th>Missed</th></tr></thead>
-    <tbody>{page.items.map(([id, row]) => <tr key={id}><td>{row.name}</td><td>{row.total}</td><td>{row.completed}</td><td>{row.missed}</td></tr>)}</tbody>
+    <thead><tr><RowNumberHeading /><th>Employee</th><th>Assigned</th><th>Completed</th><th>Missed</th></tr></thead>
+    <tbody>{page.items.map(([id, row], index) => (
+      <tr key={id}><RowNumber value={rowNumber(index, page.controls)} /><td>{row.name}</td><td>{row.total}</td><td>{row.completed}</td><td>{row.missed}</td></tr>
+    ))}</tbody>
   </table></div><Pagination {...page.controls} label="Employee performance" /></>;
 }

@@ -4,8 +4,8 @@ import { Building2, ChevronRight, LockKeyhole, MapPin, Pencil, Plus, Save as Sav
 import type { Workspace } from "@fieldvisit/contracts";
 import { hasField, hasSection } from "@fieldvisit/contracts/permissions";
 import { canOpenSetting, pagePaths, settingPaths, type Open, type Setting } from "../../app/navigation";
-import { Header, SearchBox, IconAction } from "../../components/layout";
-import { Pagination, useLocalPage } from "../../components/pagination";
+import { ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { Badge, Empty } from "../../dashboard";
 import { Field, Form, type Save } from "../../forms";
 import { AccountSettings, TeamAccess } from "../auth/account-settings";
@@ -104,16 +104,19 @@ function Branches({ data, open }: { data: Workspace; open: Open }) {
         {data.branches.length > 0 && (
           <div className="filters">
             <SearchBox value={query} onChange={setQuery} placeholder="Search branches" />
+            <ClearFilters active={Boolean(query) || page.controls.page > 1}
+              onClear={() => { setQuery(""); page.controls.change(1); }} />
             <span className="result-count">{rows.length} of {data.branches.length} branches</span>
           </div>
         )}
         {rows.length ? (
           <div className="table-scroll">
             <table className="settings-table" role="table" aria-label="Branches">
-              <thead><tr><th>Branch</th><th>Address</th>{showDispatch && <th>Dispatch contact</th>}{owner && <th>Actions</th>}</tr></thead>
+              <thead><tr><RowNumberHeading /><th>Branch</th><th>Address</th>{showDispatch && <th>Dispatch contact</th>}{owner && <th>Actions</th>}</tr></thead>
               <tbody role="rowgroup">
-                {page.items.map((row) => (
+                {page.items.map((row, index) => (
                   <tr key={row.id} role="row">
+                    <RowNumber value={rowNumber(index, page.controls)} />
                     <td role="cell"><strong>{row.name}</strong>{row.branch_code && <span className="cell-sub">{row.branch_code}</span>}</td>
                     <td role="cell" data-label="Address">{row.address || <span className="muted">No address</span>}</td>
                     {showDispatch && <td role="cell" data-label="Dispatch contact">
@@ -188,14 +191,19 @@ function VisitPolicies({ data, open, save }: { data: Workspace; open: Open; save
           </div>
           {owner && <button className="primary" onClick={() => open("workflows")}><Plus size={16} /> Add visit type</button>}
         </div>
-        {data.workflows.length > 0 && <div className="filters"><SearchBox value={typeQuery} onChange={setTypeQuery} placeholder="Search visit types" /></div>}
+        {data.workflows.length > 0 && <div className="filters">
+          <SearchBox value={typeQuery} onChange={setTypeQuery} placeholder="Search visit types" />
+          <ClearFilters active={Boolean(typeQuery) || types.controls.page > 1}
+            onClear={() => { setTypeQuery(""); types.controls.change(1); }} />
+        </div>}
         {types.items.length ? (
           <div className="table-scroll">
             <table className="settings-table" role="table" aria-label="Visit type defaults">
-              <thead><tr><th>Visit type</th><th>Duration</th><th>Priority</th><th>Required evidence</th>{owner && <th>Actions</th>}</tr></thead>
+              <thead><tr><RowNumberHeading /><th>Visit type</th><th>Duration</th><th>Priority</th><th>Required evidence</th>{owner && <th>Actions</th>}</tr></thead>
               <tbody role="rowgroup">
-                {types.items.map((row) => (
+                {types.items.map((row, index) => (
                   <tr key={row.id} role="row">
+                    <RowNumber value={rowNumber(index, types.controls)} />
                     <td role="cell"><strong>{row.name}</strong></td>
                     <td role="cell" data-label="Duration">{row.duration} min</td>
                     <td role="cell" data-label="Priority">{row.default_priority}</td>
@@ -216,14 +224,19 @@ function VisitPolicies({ data, open, save }: { data: Workspace; open: Open; save
             <p>FieldVisit checks technician check-ins and checkouts against each site’s coordinates and radius.</p>
           </div>
         </div>
-        {data.locations.length > 0 && <div className="filters"><SearchBox value={siteQuery} onChange={setSiteQuery} placeholder="Search sites or customers" /></div>}
+        {data.locations.length > 0 && <div className="filters">
+          <SearchBox value={siteQuery} onChange={setSiteQuery} placeholder="Search sites or customers" />
+          <ClearFilters active={Boolean(siteQuery) || sites.controls.page > 1}
+            onClear={() => { setSiteQuery(""); sites.controls.change(1); }} />
+        </div>}
         {sites.items.length ? (
           <div className="table-scroll">
             <table className="settings-table" role="table" aria-label="Site geofences">
-              <thead><tr><th>Site</th><th>Customer</th><th>Geofence radius</th><th>Site status</th>{canEditSites && <th>Actions</th>}</tr></thead>
+              <thead><tr><RowNumberHeading /><th>Site</th><th>Customer</th><th>Geofence radius</th><th>Site status</th>{canEditSites && <th>Actions</th>}</tr></thead>
               <tbody role="rowgroup">
-                {sites.items.map((row) => (
+                {sites.items.map((row, index) => (
                   <tr key={row.id} role="row">
+                    <RowNumber value={rowNumber(index, sites.controls)} />
                     <td role="cell"><strong>{row.name}</strong></td>
                     <td role="cell" data-label="Customer">{customers.get(row.customer_id) ?? "Customer"}</td>
                     <td role="cell" data-label="Geofence radius">{row.latitude !== null && row.longitude !== null ? row.radius + " m" : <span className="muted">Coordinates needed</span>}</td>

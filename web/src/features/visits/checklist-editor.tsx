@@ -36,7 +36,7 @@ export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; cha
           </label>
           {item.kind === "number" && (
             <>
-              <Field label="Unit (optional)" name={`checklist_unit_${index}`} placeholder="e.g. bar" maxLength={20}
+              <Field label="Unit (optional)" name={`checklist_unit_${index}`} placeholder="e.g. bar" maxLength={20} wide
                 value={item.unit ?? ""} onChange={(event) => update(index, { unit: event.target.value })} />
               <Field label="Expected minimum (optional)" name={`checklist_min_${index}`} placeholder="e.g. 2.5"
                 type="number" step="any" value={item.min ?? ""}
@@ -48,17 +48,17 @@ export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; cha
           )}
           {earlier.length > 0 && (
             <>
-              <Pick label="Show only when an earlier question matches" name={`checklist_when_${index}`}
+              <Pick label="Show when" name={`checklist_when_${index}`} wide={!item.when}
                 first="Always show" options={earlier} value={item.when?.item ?? ""}
                 onChange={(event) => update(index, { when: event.target.value === "" ? undefined
                   : { item: Number(event.target.value), answer: item.when?.answer ?? true } })} />
-              {item.when && <Pick label="Required answer to the earlier question" options={[["yes", "Yes"], ["no", "No"]]}
+              {item.when && <Pick label="Answer is" options={[["yes", "Yes"], ["no", "No"]]}
                 value={item.when.answer ? "yes" : "no"}
                 onChange={(event) => update(index, { when: { item: item.when!.item, answer: event.target.value === "yes" } })} />}
             </>
           )}
           {referenced && <p className="muted wide">Another item depends on this answer. Change that condition before removing this question.</p>}
-          <ActionButton icon={Trash2} className="link-button danger" disabled={referenced} onClick={() => remove(index)}>Remove item</ActionButton>
+          <ActionButton icon={Trash2} className="link-button danger wide" disabled={referenced} onClick={() => remove(index)}>Remove item</ActionButton>
         </fieldset>
         );
       })}

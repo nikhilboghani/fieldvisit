@@ -1,7 +1,10 @@
 import { Router } from "express";
 import * as controller from "./directory.controller.js";
+import { pinFromLink, searchAddress } from "./site-map.js";
 
 export const directoryRoutes = Router();
+directoryRoutes.get("/locations/pin-search", searchAddress);
+directoryRoutes.get("/locations/pin-from-link", pinFromLink);
 directoryRoutes.post("/customers/import", controller.customerImport);
 for (const kind of [
   "branches",

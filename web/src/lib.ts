@@ -1,9 +1,9 @@
 import type { SessionUser, VisitReportRow, Workspace } from "@fieldvisit/contracts";
 
 export function availableBranches(data: Workspace) {
-  return data.branches.length || data.user.branch_id === null
-    ? data.branches
-    : [{ id: data.user.branch_id, name: "Assigned branch" }];
+  if (data.user.branch_id === null) return data.branches;
+  const assigned = data.branches.find((branch) => branch.id === data.user.branch_id);
+  return [assigned ?? { id: data.user.branch_id, name: "Assigned branch" }];
 }
 
 export class ApiError extends Error {
@@ -16,9 +16,11 @@ export async function api<T = unknown>(
   path: string,
   method = "GET",
   body?: Record<string, unknown> | Blob,
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch("/api" + path, {
     method,
+    signal,
     ...(method !== "GET" && {
       headers: { "Content-Type": body instanceof Blob ? body.type : "application/json" },
       body: body instanceof Blob ? body : JSON.stringify(body || {}),

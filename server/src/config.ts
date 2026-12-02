@@ -16,6 +16,7 @@ export const config = {
     process.env.SUPABASE_PUBLISHABLE_KEY ??
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
   appOrigin: process.env.APP_ORIGIN || "http://127.0.0.1:5173",
+  geocodingKey: process.env.GEOAPIFY_API_KEY,
   secure: process.env.NODE_ENV === "production",
   proxy: process.env.TRUST_PROXY === "1",
 };

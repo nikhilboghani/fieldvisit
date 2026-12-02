@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { LoaderCircle, MapPin, Search, type LucideIcon } from "lucide-react";
+import { LoaderCircle, MapPin, RotateCcw, Search, type LucideIcon } from "lucide-react";
 
 export function Brand() {
   return (
@@ -93,4 +93,10 @@ export function ActionButton({
       {children}
     </button>
   );
+}
+
+export function ClearFilters({ active, onClear, title }: { active: boolean; onClear: () => void; title?: string }) {
+  return <ActionButton icon={RotateCcw} className="secondary clear-filters" disabled={!active} onClick={onClear} title={title}>
+    Clear filters
+  </ActionButton>;
 }

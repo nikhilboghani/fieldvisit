@@ -12,8 +12,9 @@ import React, {
   type ReactNode,
   type SelectHTMLAttributes,
 } from "react";
-import { CalendarClock, CalendarDays, CalendarPlus, CircleAlert, CircleX, ClipboardCheck, Clock3, LoaderCircle, MapPin, Pencil, Plus, Save as SaveIcon, Undo2, UserRoundCog, X, type LucideIcon } from "lucide-react";
+import { Building2, CalendarClock, CalendarDays, CalendarPlus, CircleAlert, CircleX, ClipboardCheck, Clock3, LoaderCircle, MapPin, Pencil, Plus, Save as SaveIcon, Undo2, UserRoundCog, X, type LucideIcon } from "lucide-react";
 import { ActionButton } from "./components/layout";
+import { SearchableSelect } from "./components/searchable-select";
 import { phoneHint, phoneInput, phoneProblem } from "@fieldvisit/contracts/phone";
 import { resolveChecklist } from "@fieldvisit/contracts/checklists";
 import { hasField, hasSection, type FieldKey } from "@fieldvisit/contracts/permissions";
@@ -28,8 +29,11 @@ import type {
 } from "@fieldvisit/contracts";
 import { api, ApiError, availableBranches, formatTime, isoFromLocal, localValue, tz } from "./lib";
 import { RecordDetails } from "./features/visits/record-details";
+import { ServiceReport } from "./features/visits/service-report";
 import { SiteDetails } from "./features/visits/site-details";
 import { ChecklistEditor } from "./features/visits/checklist-editor";
+import { SitePinPicker, SitePinReview, type SitePinDraft } from "./features/visits/site-pin-controls";
+import { SiteAddress, type AddressMatch } from "./features/visits/site-address";
 
 type Close = () => void;
 type FormValues = Record<string, string>;
@@ -48,15 +52,18 @@ export type Save = (
   method?: string,
   keepVisitId?: number,
   close?: boolean,
+  onSaved?: (id: number, snapshot?: Workspace) => void,
 ) => Promise<void>;
 export function Modal({
   title,
   children,
   close,
+  width,
 }: {
   title: string;
   children: ReactNode;
   close: Close;
+  width?: "wide";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -66,6 +73,7 @@ export function Modal({
   return (
     <dialog
       ref={dialog}
+      data-width={width}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
@@ -97,32 +105,50 @@ export function Field({
   children,
   wide = false,
   hint,
+  error: inlineError,
+  action,
+  externalLabel = false,
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   wide?: boolean;
   children?: ReactNode;
   hint?: string;
+  error?: string;
+  action?: ReactNode;
+  externalLabel?: boolean;
 }) {
   const errors = useContext(fieldErrors);
+  const labelId = useId();
   const errorId = useId();
   const hintId = useId();
-  const field = isValidElement<{ name?: string; "aria-invalid"?: boolean; "aria-describedby"?: string }>(children) ? children : null;
+  const controlId = useId();
+  const field = isValidElement<InputHTMLAttributes<HTMLInputElement>>(children) ? children : null;
+  const control = field?.props ?? props;
   const name = props.name || field?.props.name;
-  const error = name ? errors[name] : undefined;
-  const describedBy = [field?.props["aria-describedby"] ?? props["aria-describedby"], hint && hintId, error && errorId].filter(Boolean).join(" ");
+  const error = inlineError ?? (name ? errors[name] : undefined);
+  const describedBy = [control["aria-describedby"], hint && hintId, error && errorId].filter(Boolean).join(" ");
   const aria = {
+    ...(!control["aria-label"] && !control["aria-labelledby"] && { "aria-labelledby": labelId }),
     ...(error && { "aria-invalid": true }),
     ...(describedBy && { "aria-describedby": describedBy }),
   };
-  return (
-    <label className={wide ? "wide" : undefined}>
-      <span>{label}</span>
-      {field ? cloneElement(field, aria) : children || <input {...props} {...aria} />}
+  const fieldClass = wide ? "form-field wide" : "form-field";
+  const id = control.id ?? controlId;
+  const input = field ? cloneElement(field, { ...aria, id }) : children || <input {...props} {...aria} id={id} />;
+  const feedback = <>
       {hint && <span className="field-hint" id={hintId}>{hint}</span>}
       {error && <span className="field-error" id={errorId} role="alert">{error}</span>}
-    </label>
-  );
+  </>;
+  return action || externalLabel ? <div className={fieldClass}>
+    <label htmlFor={id} id={labelId}><span>{label}</span></label>
+    {action ? <div className="form-field-control">{input}{action}</div> : input}
+    {feedback}
+  </div> : <label className={fieldClass}>
+    <span id={labelId}>{label}</span>
+    {input}
+    {feedback}
+  </label>;
 }
 function PhoneField({ label, name, defaultValue, disabled }: { label: string; name: string; defaultValue?: string; disabled?: boolean }) {
   const initial = phoneInput(defaultValue ?? "");
@@ -152,31 +178,57 @@ export function Pick({
   options,
   first,
   wide,
+  error,
+  hint,
+  add,
   ...props
 }: SelectHTMLAttributes<HTMLSelectElement> & {
   label: string;
   options: (string | [string | number, string])[];
   first?: string;
   wide?: boolean;
+  error?: string;
+  hint?: string;
+  add?: { label: string; onClick: () => void };
 }) {
   return (
-    <Field label={label} wide={wide}>
-      <select {...props}>
-        {first && <option value="">{first}</option>}
-        {options.map((option) =>
-          Array.isArray(option) ? (
-            <option key={option[0]} value={option[0]}>
-              {option[1]}
-            </option>
-          ) : (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ),
-        )}
-      </select>
+    <Field label={label} wide={wide} error={error} hint={hint} externalLabel action={add &&
+      <button type="button" className="secondary field-add-button" aria-label={add.label} title={add.label}
+        aria-haspopup="dialog" onClick={add.onClick}><Plus size={17} aria-hidden="true" /></button>}>
+      <SearchableSelect {...props} label={label} options={options} first={first} />
     </Field>
   );
+}
+
+type DirectoryShortcut = {
+  kind: EntityKind;
+  record?: Editable;
+  select: (id: number, snapshot?: Workspace) => void;
+  fixedBranch?: number;
+  forInvitation?: boolean;
+};
+
+export function DirectoryShortcutForm({ shortcut, data, save, close }: {
+  shortcut: DirectoryShortcut;
+  data: Workspace;
+  save: Save;
+  close: Close;
+}) {
+  function create(path: string, body: Record<string, unknown>, method = "POST") {
+    return save(path, body, method, undefined, false, (id, snapshot) => {
+      shortcut.select(id, snapshot);
+      close();
+    });
+  }
+  return shortcut.kind === "locations"
+    ? <LocationForm data={data} record={shortcut.record ?? {}} close={close} button="Save and use location"
+      save={(body) => create("/locations", body)} inlineSave={save} />
+    : <EntityForm kind={shortcut.kind} record={shortcut.record} data={data} close={close} save={create}
+      inlineSave={save} shortcut={shortcut} />;
+}
+
+export function canAddBranch(data: Workspace) {
+  return data.user.branch_id === null && hasSection(data.user, "branches", "add");
 }
 export function Form({
   children,
@@ -203,6 +255,8 @@ export function Form({
   const SubmitIcon = buttonIcon && (busy ? LoaderCircle : buttonIcon);
   function focusField(input?: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
     if (!input) return;
+    const disclosure = input.closest("details");
+    if (disclosure) disclosure.open = true;
     if (onInvalidField && input.closest("[hidden]")) {
       onInvalidField(input.name);
       requestAnimationFrame(() => input.focus());
@@ -312,12 +366,16 @@ export function EntityForm({
   record = {},
   close,
   save,
+  inlineSave = save,
+  shortcut,
 }: {
-  kind: EntityFormKind;
+  kind: Exclude<EntityFormKind, "locations">;
   data: Workspace;
   record?: Editable;
   close: Close;
   save: Save;
+  inlineSave?: Save;
+  shortcut?: DirectoryShortcut;
 }) {
   const edit = Boolean(record.id) && !["users", "followups"].includes(kind);
   const fieldAction = edit ? "edit" : "add";
@@ -328,26 +386,31 @@ export function EntityForm({
   const [self, setSelf] = useState(false);
   const [checklistItems, setChecklistItems] = useState(() => kind === "workflows" ? resolveChecklist(record.checklist_items, record.checklist) : []);
   const [checklistChanged, setChecklistChanged] = useState(false);
+  const [nested, setNested] = useState<DirectoryShortcut>();
+  const [addRelatedVisit, setAddRelatedVisit] = useState(false);
+  const [relatedVisit, setRelatedVisit] = useState(String(record.visit_id ?? ""));
+  const [inviteEmployee, setInviteEmployee] = useState("");
   const addingEmployee = kind === "employees" && !edit;
   const technician = kind === "users" && role === "technician";
   const branchOptions = availableBranches(data);
+  const [branchId, setBranchId] = useState(String(shortcut?.fixedBranch ?? record.branch_id ?? branchOptions[0]?.id ?? ""));
+  const canCreateVisit = hasSection(data.user, "visits", "add") &&
+    (["customers", "employees", "workflows"] as const).every((section) => hasSection(data.user, section));
   const button = edit ? "Save changes" : "Add " + label;
   return (
+    <>
     <Modal title={(edit ? "Edit " : "Add ") + label} close={close}>
       <Form
         close={close}
         button={self ? "Add myself" : invite ? "Add employee and create link" : button}
         buttonIcon={edit ? SaveIcon : Plus}
         onSave={(body) => {
-          if (kind === "locations" && Boolean(body.latitude) !== Boolean(body.longitude)) {
-            const message = "Enter both latitude and longitude.";
-            throw new ApiError(message, { [body.latitude ? "longitude" : "latitude"]: message });
-          }
           return save(
             "/" + kind + (edit ? "/" + record.id : ""),
             {
               ...(kind === "workflows" ? Object.fromEntries(Object.entries(body).filter(([name]) => !name.startsWith("checklist_"))) : body),
               ...(self && { self: true }),
+              ...(shortcut?.fixedBranch !== undefined && { branch_id: shortcut.fixedBranch }),
               ...(addingEmployee && invite && !self && { invite: true }),
               ...(kind === "workflows" && { requires_photo: body.requires_photo === "on" }),
               ...(kind === "workflows" && { requires_signature: body.requires_signature === "on" }),
@@ -359,7 +422,7 @@ export function EntityForm({
           );
         }}
       >
-        {addingEmployee && data.user.role === "owner" && data.user.employee_id === null && (
+        {addingEmployee && !shortcut?.forInvitation && data.user.role === "owner" && data.user.employee_id === null && (
           <label className="check wide">
             <input type="checkbox" checked={self} onChange={(event) => setSelf(event.target.checked)} />
             Add myself so I can carry out visits with this sign-in
@@ -388,6 +451,11 @@ export function EntityForm({
                 !data.users.some((user) => user.employee_id === employee.id))
               .map((employee) => [employee.id, `${employee.name} (${employee.email})`])}
             first="Select an active employee with an email"
+            value={inviteEmployee}
+            onChange={(event) => setInviteEmployee(event.target.value)}
+            add={hasSection(data.user, "employees", "add") ? { label: "Add employee", onClick: () => setNested({
+              kind: "employees", forInvitation: true, select: (id) => setInviteEmployee(String(id)),
+            }) } : undefined}
             required
             wide
           />
@@ -401,7 +469,7 @@ export function EntityForm({
             defaultValue={self ? data.user.name : record.name}
             maxLength={150}
             required
-            wide={["locations", "branches", "workflows"].includes(kind)}
+            wide={kind === "workflows"}
           />
         )}
         {!technician && ["customers", "employees", "users"].includes(kind) && (
@@ -409,29 +477,29 @@ export function EntityForm({
             label="Branch"
             name="branch_id"
             options={pair(branchOptions)}
-            defaultValue={record.branch_id || branchOptions[0]?.id}
+            value={branchId}
+            onChange={(event) => setBranchId(event.target.value)}
+            disabled={shortcut?.fixedBranch !== undefined}
+            add={shortcut?.fixedBranch === undefined && canAddBranch(data) ? { label: "Add branch", onClick: () =>
+              setNested({ kind: "branches", select: (id) => setBranchId(String(id)) }) } : undefined}
             required
           />
         )}
         {kind === "customers" && (
-          <>{showField("customerContact") && <Field
-            label="Contact person"
-            name="contact"
-            placeholder="e.g. Meera Rao, facilities coordinator"
-            maxLength={150}
-            defaultValue={record.contact}
-            disabled={!hasField(data.user, "customerContact", fieldAction)}
-          />}
-          <Field label="Customer code (optional)" name="customer_code" placeholder="e.g. CUST-104" maxLength={30}
-            pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
-            defaultValue={record.customer_code ?? ""} />
-          <Field label="Category (optional)" name="category" list="customer-categories" placeholder="e.g. Industrial"
-            maxLength={60} defaultValue={record.category} />
-          <datalist id="customer-categories">
-            {[...new Set(["Residential", "Commercial", "Industrial", ...data.customers.map((row) => row.category).filter(Boolean)])].map(
-              (category) => <option key={category} value={category} />,
-            )}
-          </datalist></>
+          <>
+            <Field label="Customer code (optional)" name="customer_code" placeholder="e.g. CUST-104" maxLength={30}
+              pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
+              defaultValue={record.customer_code ?? ""} />
+            <Field label="Category (optional)" name="category" list="customer-categories" placeholder="e.g. Industrial"
+              maxLength={60} defaultValue={record.category} />
+            <datalist id="customer-categories">
+              {[...new Set(["Residential", "Commercial", "Industrial", ...data.customers.map((row) => row.category).filter(Boolean)])].map(
+                (category) => <option key={category} value={category} />,
+              )}
+            </datalist>
+            {showField("customerContact") && <Field label="Contact person" name="contact" placeholder="e.g. Meera Rao"
+              maxLength={150} defaultValue={record.contact} disabled={!hasField(data.user, "customerContact", fieldAction)} />}
+          </>
         )}
         {kind === "employees" && (
           <><Field
@@ -457,7 +525,7 @@ export function EntityForm({
             defaultValue={self ? data.user.email : record.email}
             readOnly={self}
             disabled={kind === "customers" && !hasField(data.user, "customerEmail", fieldAction)}
-            required={kind === "users" || invite}
+            required={kind === "users" || invite || shortcut?.forInvitation}
           />
         )}
         {["customers", "employees"].includes(kind) && (
@@ -466,15 +534,15 @@ export function EntityForm({
               <PhoneField label="Phone (optional)" name="phone" defaultValue={record.phone}
                 disabled={kind === "customers" && !hasField(data.user, "customerPhone", fieldAction)} />
             )}
-            <Pick
+            {!shortcut && <Pick
               label="Status"
               name="status"
               options={["Active", "Inactive"]}
               defaultValue={record.status || "Active"}
-            />
+            />}
           </>
         )}
-        {addingEmployee && !self && (
+        {addingEmployee && !self && !shortcut && (
           <label className="check wide">
             <input
               type="checkbox"
@@ -484,86 +552,16 @@ export function EntityForm({
             Create a sign-in invitation
           </label>
         )}
-        {["locations", "branches"].includes(kind) && (
-          <Field
-            label="Address"
-            name="address"
-            placeholder="e.g. 24 Industrial Estate Road, Andheri East, Mumbai 400093"
-            maxLength={500}
-            defaultValue={record.address}
-            required={kind === "locations"}
-            wide
-          />
-        )}
         {kind === "branches" && (
           <>
             <Field label="Branch code (optional)" name="branch_code" placeholder="e.g. MUM-WEST" maxLength={30}
               pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
               defaultValue={record.branch_code ?? ""} />
+            <Field label="Address" name="address" placeholder="e.g. 24 Industrial Estate Road, Mumbai"
+              maxLength={500} defaultValue={record.address} wide />
             <Field label="Dispatch contact (optional)" name="dispatch_contact_name" placeholder="e.g. West branch dispatch desk"
               maxLength={150} defaultValue={record.dispatch_contact_name} />
             <PhoneField label="Dispatch phone (optional)" name="dispatch_phone" defaultValue={record.dispatch_phone} />
-          </>
-        )}
-        {kind === "locations" && (
-          <>
-            <Pick
-              label="Customer"
-              name="customer_id"
-              options={pair(
-                record.id
-                  ? data.customers.filter((c) => c.id === record.customer_id)
-                  : data.customers,
-              )}
-              defaultValue={record.customer_id || ""}
-              first="Select a customer"
-              required
-              wide
-            />
-            {showField("siteGeofence") && <><Field
-              label="Latitude"
-              name="latitude"
-              placeholder="e.g. 19.1197"
-              type="number"
-              step="any"
-              min="-90"
-              max="90"
-              defaultValue={record.latitude ?? ""}
-              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
-            />
-            <Field
-              label="Longitude"
-              name="longitude"
-              placeholder="e.g. 72.8464"
-              type="number"
-              step="any"
-              min="-180"
-              max="180"
-              defaultValue={record.longitude ?? ""}
-              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
-            />
-            <Field
-              label="Geofence radius (metres)"
-              name="radius"
-              placeholder="e.g. 100"
-              type="number"
-              min="5"
-              max="5000"
-              defaultValue={record.radius || data.defaults?.default_geofence_radius || 100}
-              disabled={!hasField(data.user, "siteGeofence", fieldAction)}
-              required
-            /></>}
-            {showField("siteContact") && <Field label="On-site contact (optional)" name="site_contact_name" placeholder="e.g. Neha Shah, site supervisor"
-              maxLength={150} defaultValue={record.site_contact_name} disabled={!hasField(data.user, "siteContact", fieldAction)} />}
-            {showField("sitePhone") && <PhoneField label="On-site phone (optional)" name="site_contact_phone"
-              defaultValue={record.site_contact_phone} disabled={!hasField(data.user, "sitePhone", fieldAction)} />}
-            <Pick label="Site status" name="status" options={["Active", "Inactive"]} defaultValue={record.status || "Active"} />
-            <Field label="Site operating hours (optional)" name="operating_hours" maxLength={300}
-              placeholder="e.g. Mon–Fri 09:00–17:00, by appointment after hours" defaultValue={record.operating_hours} />
-            <Field label="Arrival instructions (optional)" wide hint="Shown to technicians assigned to this site.">
-              <textarea name="arrival_instructions" placeholder="e.g. Enter Gate 2, park in the visitor bay, and sign in at reception."
-                maxLength={1500} rows={3} defaultValue={record.arrival_instructions} />
-            </Field>
           </>
         )}
         {kind === "workflows" && (
@@ -578,11 +576,11 @@ export function EntityForm({
               defaultValue={record.duration || data.defaults?.default_visit_duration || 60}
               required
             />
-            <Field label="Description" wide>
-              <textarea name="description" placeholder="e.g. Inspect the unit and record its operating condition." maxLength={1000} defaultValue={record.description} />
-            </Field>
             <Pick label="Default priority" name="default_priority" options={["Low", "Normal", "High", "Urgent"]}
               defaultValue={record.default_priority || "Normal"} />
+            <Field label="Description" wide>
+              <textarea name="description" rows={2} placeholder="e.g. Inspect the unit and record its operating condition." maxLength={1000} defaultValue={record.description} />
+            </Field>
             <Field label="Default visit instructions" wide>
               <textarea name="default_instructions" placeholder="e.g. Bring the pressure gauge and check in with the site supervisor."
                 maxLength={4000} rows={3} defaultValue={record.default_instructions} />
@@ -604,7 +602,7 @@ export function EntityForm({
         {kind === "users" && (
           <>
             <p className="muted wide">
-              Share the invitation link with the team member. They?ll sign in
+              Share the invitation link with the team member. They’ll sign in
               with this email address using a password or Google.
             </p>
           </>
@@ -619,7 +617,9 @@ export function EntityForm({
                 "#" + v.id + " · " + v.customer,
               ])}
               first="Select a visit"
-              defaultValue={record.visit_id || ""}
+              value={relatedVisit}
+              onChange={(event) => setRelatedVisit(event.target.value)}
+              add={canCreateVisit ? { label: "Schedule a visit", onClick: () => setAddRelatedVisit(true) } : undefined}
               required
               wide
             />
@@ -632,123 +632,238 @@ export function EntityForm({
         )}
       </Form>
     </Modal>
+    {nested && <DirectoryShortcutForm shortcut={nested} data={data} save={inlineSave} close={() => setNested(undefined)} />}
+    {addRelatedVisit && <VisitForm data={data} close={() => setAddRelatedVisit(false)} single inlineSave={inlineSave}
+      save={(path, body, method) => inlineSave(path, body, method, undefined, false, (id) => {
+        setRelatedVisit(String(id));
+        setAddRelatedVisit(false);
+      })} />}
+    </>
   );
 }
+export function LocationForm({ data, record, close, save, button, inlineSave }: {
+  data: Workspace;
+  record: Editable;
+  close: Close;
+  save: (body: FormValues) => Promise<void>;
+  button?: string;
+  inlineSave?: Save;
+}) {
+  const edit = Boolean(record.id);
+  const fieldAction = edit ? "edit" : "add";
+  const show = (field: FieldKey) => hasField(data.user, field, edit ? "view" : "add");
+  const change = (field: FieldKey) => hasField(data.user, field, fieldAction);
+  const customer = data.customers.find((item) => item.id === record.customer_id);
+  const [customerId, setCustomerId] = useState("");
+  const [addCustomer, setAddCustomer] = useState(false);
+  const branch = data.branches.find((item) => item.id === customer?.branch_id);
+  const customerDetails = [customer?.customer_code, branch?.name].filter(Boolean).join(" · ");
+  const [address, setAddress] = useState(record.address ?? "");
+  const [pinDraft, setPinDraft] = useState<SitePinDraft>();
+  const [radius, setRadius] = useState(String(record.radius || data.defaults?.default_geofence_radius || 100));
+  const pin = record.latitude == null || record.longitude == null
+    ? undefined : { latitude: record.latitude, longitude: record.longitude };
+  const searchable = data.siteAddressSearch === true && change("siteGeofence");
+  function chooseAddress({ label, latitude, longitude }: AddressMatch) {
+    setAddress(label);
+    setPinDraft({ point: { latitude, longitude }, focus: true });
+  }
+
+  return (
+    <>
+    <Modal title={edit ? "Edit location" : "Add location"} close={close}>
+      {customer && <p className="location-context"><Building2 size={16} aria-hidden="true" />
+        <span><strong>{customer.name}</strong>{customerDetails && ` · ${customerDetails}`}</span>
+      </p>}
+      <Form close={close} button={button ?? (edit ? "Save changes" : "Save location")} buttonIcon={edit ? SaveIcon : Plus}
+        onSave={(body) => {
+          if (body.unconfirmed_site_pin) throw new ApiError("Confirm the selected entrance or discard the selection before saving.");
+          return save({ ...body, address });
+        }}>
+        {customer
+          ? <input type="hidden" name="customer_id" value={customer.id} />
+          : <Pick label="Customer" name="customer_id" first="Select a customer" required wide value={customerId}
+            onChange={(event) => setCustomerId(event.target.value)}
+            add={inlineSave && hasSection(data.user, "customers", "add") ? {
+              label: "Add customer", onClick: () => setAddCustomer(true),
+            } : undefined}
+            options={data.customers.map((item) =>
+              [item.id, item.customer_code ? `${item.name} · ${item.customer_code}` : item.name])} />}
+        <Field label="Location name" name="name" placeholder="e.g. Andheri warehouse" maxLength={150} required wide
+          defaultValue={record.name} hint="Use a name your team will recognize when scheduling a visit." />
+        <SiteAddress address={address} searchable={searchable}
+          change={(value) => { setAddress(value); setPinDraft(undefined); }}
+          choose={chooseAddress} />
+        {show("siteGeofence") && <SitePinPicker address={address} initialAddress={record.address} initial={pin}
+          radius={Number(radius)} editable={change("siteGeofence")} draft={pinDraft} onDraftChange={setPinDraft}
+          searchable={searchable} chooseAddress={chooseAddress} />}
+        <details className="location-disclosure wide">
+          <summary><span>Help technicians find the site</span><span>Contact, opening hours and arrival instructions</span></summary>
+          <div className="form-grid">
+            {show("siteContact") && <Field label="On-site contact" name="site_contact_name" maxLength={150}
+              placeholder="e.g. Neha Shah" defaultValue={record.site_contact_name} disabled={!change("siteContact")} />}
+            {show("sitePhone") && <PhoneField label="On-site phone" name="site_contact_phone"
+              defaultValue={record.site_contact_phone} disabled={!change("sitePhone")} />}
+            <Field label="Opening hours" name="operating_hours" maxLength={300}
+              placeholder="e.g. Mon–Fri, 9 am–5 pm" defaultValue={record.operating_hours} wide />
+            <Field label="Arrival instructions" wide>
+              <textarea name="arrival_instructions" rows={2} maxLength={1500} defaultValue={record.arrival_instructions}
+                placeholder="e.g. Enter through Gate 2 and sign in at reception." />
+            </Field>
+          </div>
+        </details>
+        {(edit || show("siteGeofence")) && <details className="location-disclosure wide">
+          <summary><span>Location settings</span><span>{edit ? "Availability and check-in distance" : "Check-in distance"}</span></summary>
+          <div className="form-grid">
+            {edit && <Pick label="Availability" name="status" defaultValue={record.status || "Active"}
+              options={[["Active", "Active — can schedule visits"], ["Inactive", "Inactive — hide from scheduling"]]} />}
+            {show("siteGeofence") && <Field label="Check-in distance (metres)" name="radius" type="number" min="5" max="5000"
+              value={radius} onChange={(event) => setRadius(event.target.value)} disabled={!change("siteGeofence")} required
+              hint="How far from the saved entrance a technician can check in." />}
+          </div>
+        </details>}
+      </Form>
+    </Modal>
+    {addCustomer && inlineSave && <DirectoryShortcutForm data={data} save={inlineSave} close={() => setAddCustomer(false)}
+      shortcut={{ kind: "customers", select: (id) => setCustomerId(String(id)) }} />}
+    </>
+  );
+}
+
 export function VisitForm({
   data,
   close,
   save,
   prefill,
+  initialLocationId,
+  inlineSave = save,
+  single = false,
+  returnFrom,
+  returnInstructions,
 }: {
   data: Workspace;
   close: Close;
   save: Save;
   prefill?: string;
+  initialLocationId?: number;
+  inlineSave?: Save;
+  single?: boolean;
+  returnFrom?: Visit;
+  returnInstructions?: string;
 }) {
-  const [customerId, setCustomer] = useState("");
-  const [workflowId, setWorkflow] = useState("");
+  const initialLocation = data.locations.find((item) => item.id === initialLocationId);
+  const [customerId, setCustomer] = useState(String(initialLocation?.customer_id ?? ""));
+  const initialWorkflow = returnFrom && data.workflows.find((item) => item.id === returnFrom.workflow_id);
+  const [workflowId, setWorkflow] = useState(String(initialWorkflow?.id ?? ""));
   const [repeat, setRepeat] = useState(false);
-  const [duration, setDuration] = useState<number | string>(60);
-  const [priority, setPriority] = useState("Normal");
-  const [instructions, setInstructions] = useState("");
+  const [duration, setDuration] = useState<number | string>(initialWorkflow?.duration ?? data.defaults?.default_visit_duration ?? 60);
+  const [priority, setPriority] = useState(initialWorkflow?.default_priority ?? "Normal");
+  const [instructions, setInstructions] = useState(returnInstructions ?? initialWorkflow?.default_instructions ?? "");
   const customer = data.customers.find((c) => c.id === Number(customerId));
-  const [locationId, setLocation] = useState("");
-  const [employeeId, setEmployee] = useState("");
+  const [locationId, setLocation] = useState(String(initialLocation?.id ?? ""));
+  const [nested, setNested] = useState<DirectoryShortcut>();
+  const [employeeId, setEmployee] = useState(String(data.employees.find((item) =>
+    item.id === returnFrom?.employee_id && item.status === "Active" && item.branch_id === customer?.branch_id)?.id ?? ""));
   const location = data.locations.find((item) => item.id === Number(locationId));
   const selectedEmployee = data.employees.find((item) => item.id === Number(employeeId));
   const fieldAccount = data.users.find((member) => member.employee_id === selectedEmployee?.id);
   const missing = [
-    !data.customers.some(
-      (c) =>
-        c.status === "Active" &&
-        data.locations.some((l) => l.customer_id === c.id && l.status !== "Inactive"),
-    ) && "a customer with an active location",
+    !data.customers.some((c) => c.status === "Active") && "an active customer",
     !data.employees.some((e) => e.status === "Active") && "an active employee",
     !data.workflows.length && "a visit type",
   ].filter(Boolean);
+  const customerLocations = data.locations.filter((l) => l.customer_id === customer?.id && l.status !== "Inactive");
+  const availableEmployees = data.employees.filter((e) => e.status === "Active" && e.branch_id === customer?.branch_id);
+  const siteHint = location ? [location.address, location.operating_hours,
+    hasField(data.user, "siteGeofence") && (location.latitude === null || location.longitude === null)
+      ? "The technician can suggest an entrance pin on arrival." : undefined,
+  ].filter(Boolean).join(" · ") : undefined;
+  const employeeHint = selectedEmployee && fieldAccount && fieldAccount.status !== "Active"
+    ? `Sign-in is ${fieldAccount.status.toLowerCase()}. Check Team access before the visit.`
+    : selectedEmployee && !fieldAccount && data.user.role === "owner"
+      ? "Send a sign-in invitation from Team access so this employee can open the assignment."
+      : undefined;
+  const canAddLocation = hasSection(data.user, "customers", "add");
+  function selectCustomer(id: string) {
+    setCustomer(id);
+    setLocation("");
+    setEmployee("");
+  }
+  function selectWorkflow(id: string, snapshot = data) {
+    const previous = data.workflows.find((row) => row.id === Number(workflowId));
+    const next = snapshot.workflows.find((row) => row.id === Number(id));
+    setWorkflow(id);
+    if (id && !next) return;
+    const defaultDuration = data.defaults?.default_visit_duration ?? 60;
+    setDuration((value) => Number(value) === (previous?.duration ?? defaultDuration) ? next?.duration ?? defaultDuration : value);
+    setPriority((value) => value === (previous?.default_priority || "Normal") ? next?.default_priority || "Normal" : value);
+    setInstructions((value) => value === (previous?.default_instructions || "") ? next?.default_instructions || "" : value);
+  }
   return (
-    <Modal title="Schedule a visit" close={close}>
-      {missing.length ? (
-        <p className="modal-notice">
-          Before scheduling, add {missing.join(", ")}.
-        </p>
-      ) : (
+    <>
+      <Modal title={returnFrom ? "Schedule a return visit" : "Schedule a visit"} close={close} width="wide">
+        {missing.length > 0 && <p className="schedule-setup">Before you can schedule this visit, add {missing.join(", ")}.</p>}
         <Form
           close={close}
-          button="Schedule visit"
+          button={returnFrom ? "Schedule return visit" : "Schedule visit"}
           buttonIcon={CalendarPlus}
           onSave={(body) =>
             save("/visits", {
               ...body,
               scheduled_at: isoFromLocal(body.scheduled_at, data.user),
               override: body.override === "on",
+              ...(returnFrom && { return_from: returnFrom.id, location_id: locationId }),
             })
           }
         >
+          {returnFrom && <p className="schedule-setup wide">Linked to visit #{returnFrom.id} at {returnFrom.location}.</p>}
           <Pick
             label="Customer"
             name="customer_id"
-            options={data.customers.filter((c) => c.status === "Active" && data.locations.some(
-              (site) => site.customer_id === c.id && site.status !== "Inactive",
-            )).map((c) => [c.id, c.customer_code ? `${c.name} · ${c.customer_code}` : c.name])}
+            options={data.customers.filter((c) => c.status === "Active")
+              .map((c) => [c.id, [c.name, c.customer_code,
+                data.user.branch_id === null && data.branches.length > 1 ? data.branches.find((branch) => branch.id === c.branch_id)?.name : undefined,
+              ].filter(Boolean).join(" · ")])}
             first="Select a customer"
             value={customerId}
-            onChange={(e) => {
-              setCustomer(e.target.value);
-              setLocation("");
-              setEmployee("");
-            }}
+            onChange={(e) => selectCustomer(e.target.value)}
+            add={canAddLocation && !returnFrom ? { label: "Add customer", onClick: () => setNested({
+              kind: "customers", select: (id) => selectCustomer(String(id)),
+            }) } : undefined}
             required
+            disabled={Boolean(returnFrom)}
           />
-          <Pick
-            label="Location"
-            name="location_id"
-            options={pair(
-              data.locations.filter((l) => l.customer_id === customer?.id && l.status !== "Inactive"),
-            )}
-            first="Select a location"
-            value={locationId}
-            onChange={(e) => setLocation(e.target.value)}
-            required
-          />
+          <Pick label="Location" name="location_id" options={pair(customerLocations)}
+            hint={siteHint}
+            first={!customer ? "Choose a customer first" : !customerLocations.length ? "No active locations" : "Select a location"}
+            value={locationId} onChange={(e) => setLocation(e.target.value)} disabled={!customer || Boolean(returnFrom)} required
+            add={customer && canAddLocation && !returnFrom ? { label: "Add location", onClick: () => setNested({
+              kind: "locations", record: { customer_id: customer.id }, select: (id) => setLocation(String(id)),
+            }) } : undefined} />
           <Pick
             label="Assigned employee"
             name="employee_id"
-            options={pair(
-              data.employees.filter(
-                (e) =>
-                  e.status === "Active" && e.branch_id === customer?.branch_id,
-              ),
-            )}
-            first="Select an employee"
+            hint={employeeHint}
+            options={pair(availableEmployees)}
+            first={!customer ? "Choose a customer first" : !availableEmployees.length ? "No active employees in this branch" : "Select an employee"}
             value={employeeId}
             onChange={(e) => setEmployee(e.target.value)}
+            disabled={!customer}
             required
+            add={customer && hasSection(data.user, "employees", "add") ? { label: "Add employee", onClick: () => setNested({
+              kind: "employees", fixedBranch: customer.branch_id, select: (id) => setEmployee(String(id)),
+            }) } : undefined}
           />
-          {selectedEmployee && data.user.role === "owner" && !fieldAccount && (
-            <p className="muted wide">This employee needs a sign-in invitation from Settings → Team access to open the assignment.</p>
-          )}
-          {selectedEmployee && fieldAccount && fieldAccount.status !== "Active" && (
-            <p className="muted wide">This employee’s sign-in is {fieldAccount.status.toLowerCase()}. Check Team access before the visit.</p>
-          )}
-          {location && (location.latitude === null || location.longitude === null) && (
-            <p className="muted wide">Add site coordinates for GPS verification. The employee can record a location exception if coordinates are missing.</p>
-          )}
-          {location?.operating_hours && <p className="muted wide">Site hours: {location.operating_hours}</p>}
           <Pick
             label="Visit type"
             name="workflow_id"
             options={pair(data.workflows)}
             first="Select a visit type"
             value={workflowId}
-            onChange={(e) => {
-              const previous = data.workflows.find((row) => row.id === Number(workflowId));
-              const next = data.workflows.find((row) => row.id === Number(e.target.value));
-              setWorkflow(e.target.value);
-              setDuration(next?.duration || 60);
-              setPriority((value) => value === (previous?.default_priority || "Normal") ? next?.default_priority || "Normal" : value);
-              setInstructions((value) => value === (previous?.default_instructions || "") ? next?.default_instructions || "" : value);
-            }}
+            onChange={(e) => selectWorkflow(e.target.value)}
+            add={hasSection(data.user, "workflows", "add") ? { label: "Add visit type", onClick: () => setNested({
+              kind: "workflows", select: (id, snapshot) => selectWorkflow(String(id), snapshot),
+            }) } : undefined}
             required
           />
           <Field
@@ -779,20 +894,20 @@ export function VisitForm({
             value={priority}
             onChange={(event) => setPriority(event.target.value)}
           />
+          <Field label="Work order or ticket reference (optional)" name="work_order_reference"
+            placeholder="e.g. WO-2026-0142" defaultValue={returnFrom?.work_order_reference} maxLength={80} />
           <Field label="Instructions" wide>
             <textarea name="instructions" placeholder="e.g. Inspect unit A-12 and bring the replacement filter." rows={2}
               maxLength={4000} value={instructions} onChange={(event) => setInstructions(event.target.value)} />
           </Field>
-          <Field label="Work order or ticket reference (optional)" name="work_order_reference"
-            placeholder="e.g. WO-2026-0142" maxLength={80} wide />
-          <label className="check wide">
+          {!returnFrom && !single && <label className="check wide">
             <input
               type="checkbox"
               checked={repeat}
               onChange={(e) => setRepeat(e.target.checked)}
             />
             Repeat this visit
-          </label>
+          </label>}
           {repeat && (
             <>
               <Field
@@ -822,8 +937,9 @@ export function VisitForm({
             Allow overlapping assignments
           </label>
         </Form>
-      )}
-    </Modal>
+      </Modal>
+      {nested && <DirectoryShortcutForm shortcut={nested} data={data} save={inlineSave} close={() => setNested(undefined)} />}
+    </>
   );
 }
 export function VisitDetail({
@@ -832,17 +948,24 @@ export function VisitDetail({
   close,
   save,
   openFollowup,
+  onRelatedVisit,
+  scheduleReturn,
 }: {
   visit: Visit;
   data: Workspace;
   close: Close;
   save: Save;
   openFollowup: (request?: FollowupRequest) => void;
+  onRelatedVisit: (visit: Visit) => void;
+  scheduleReturn?: (visit: Visit, request?: FollowupRequest) => void;
 }) {
   const [detail, setDetail] = useState<VisitDetails | null>(null);
   const [error, setError] = useState("");
   const [action, setAction] = useState("");
   const [review, setReview] = useState("Approved");
+  const [reassignEmployee, setReassignEmployee] = useState("");
+  const [addReassignEmployee, setAddReassignEmployee] = useState(false);
+  const [section, setSection] = useState<"summary" | "evidence" | "report">("summary");
   useEffect(() => {
     let live = true;
     api<VisitDetails>("/visits/" + visit.id)
@@ -870,8 +993,16 @@ export function VisitDetail({
   const followupRequest = detail?.execution.followup_request;
   const followupCreated = followupRequest && data.followups.some((row) => row.visit_id === visit.id &&
     row.action === followupRequest.action && row.due === followupRequest.due && row.status !== "Cancelled");
+  const nextVisit = data.visits.find((row) => row.previous_visit_id === visit.id);
+  const previousVisit = visit.previous_visit_id && data.visits.find((row) => row.id === visit.previous_visit_id);
+  const canScheduleReturn = scheduleReturn &&
+    (visit.status === "Completed" || (visit.status === "Cancelled" && previousVisit)) && !nextVisit &&
+    data.locations.some((row) => row.id === visit.location_id && row.status === "Active") &&
+    data.customers.some((row) => row.id === visit.customer_id && row.status === "Active");
+  const canPrint = visit.status === "Completed" && visit.review === "Approved" && hasSection(data.user, "reports");
   return (
-    <Modal title={visit.customer} close={close}>
+    <>
+    <Modal title={visit.customer} close={close} width="wide">
       <div className="detail">
         <div className="detail-top">
           <span>
@@ -880,6 +1011,12 @@ export function VisitDetail({
           </span>
           <Badge>{visit.status}</Badge>
         </div>
+        <div className="permission-switch visit-detail-switch" role="group" aria-label="Visit details">
+          <button type="button" aria-pressed={section === "summary"} onClick={() => setSection("summary")}>Summary</button>
+          <button type="button" aria-pressed={section === "evidence"} onClick={() => setSection("evidence")}>Work and activity</button>
+          {canPrint && <button type="button" aria-pressed={section === "report"} onClick={() => setSection("report")}>Service report</button>}
+        </div>
+        {section === "summary" && <>
         <div className="detail-grid">
           <div>
             <span>
@@ -932,14 +1069,25 @@ export function VisitDetail({
         </div>
         {visit.work_order_reference && <p><strong>Work order</strong> {visit.work_order_reference}</p>}
         <SiteDetails site={visit.site} />
-        {detail && <RecordDetails detail={detail} timezone={data.user.timezone} photoPath={`/visits/${visit.id}/photos`} />}
+        {detail && <SitePinReview key={visit.id} execution={detail.execution}
+          canDecide={hasSection(data.user, "visits", "review") && hasField(data.user, "siteGeofence", "edit")}
+          decide={(action) => save(`/visits/${visit.id}/site-pin`, { action, version: visit.version }, "PATCH", visit.id, false)} />}
         <div className="detail-actions">
+          {previousVisit && <ActionButton icon={CalendarDays} onClick={() => onRelatedVisit(previousVisit)}>
+            Previous visit #{previousVisit.id}
+          </ActionButton>}
+          {nextVisit && <ActionButton icon={CalendarDays} onClick={() => onRelatedVisit(nextVisit)}>
+            {visit.status === "Missed" ? "Replacement" : "Return visit"} #{nextVisit.id}
+          </ActionButton>}
+          {canScheduleReturn && <ActionButton icon={CalendarPlus} onClick={() => scheduleReturn(visit, followupRequest ?? undefined)}>
+            {visit.status === "Cancelled" ? "Rebook linked visit" : "Schedule return visit"}
+          </ActionButton>}
           {mutable && (
             <>
               {(visit.status === "Scheduled" || hasSection(data.user, "visits", "add")) &&
                 <ActionButton icon={CalendarClock} onClick={() => setAction("reschedule")}>Reschedule</ActionButton>}
               {hasSection(data.user, "employees") && <ActionButton icon={UserRoundCog}
-                onClick={() => setAction("reassign")}>Reassign</ActionButton>}
+                onClick={() => { setReassignEmployee(""); setAction("reassign"); }}>Reassign</ActionButton>}
               {visit.status === "Scheduled" && <ActionButton icon={Pencil} onClick={() => setAction("edit-reference")}>Edit work order</ActionButton>}
               {visit.status === "Scheduled" && Date.parse(visit.scheduled_at) + visit.duration * 60_000 <= Date.now() && (
                 <ActionButton icon={CircleAlert} onClick={() => setAction("mark-missed")}>Mark missed</ActionButton>
@@ -1007,6 +1155,11 @@ export function VisitDetail({
                 )}
                 first="Select an employee"
                 name="employee_id"
+                value={reassignEmployee}
+                onChange={(event) => setReassignEmployee(event.target.value)}
+                add={hasSection(data.user, "employees", "add") ? {
+                  label: "Add employee", onClick: () => setAddReassignEmployee(true),
+                } : undefined}
                 required
                 wide
               />
@@ -1052,9 +1205,19 @@ export function VisitDetail({
             )}
           </Form>
         )}
+        </>}
+        {section === "evidence" && detail && <>
+          <RecordDetails detail={detail} timezone={data.user.timezone} photoPath={`/visits/${visit.id}/photos`} />
+          {reviewable && <div className="detail-actions"><ActionButton icon={ClipboardCheck} className="primary"
+            onClick={() => { setSection("summary"); setAction("review"); }}>Review visit</ActionButton></div>}
+        </>}
+        {section === "report" && canPrint && detail && <ServiceReport visit={visit} detail={detail} user={data.user} />}
         {error && <p role="alert" className="form-error">{error}</p>}
         {!detail && !error && <p role="status">Loading visit details…</p>}
       </div>
     </Modal>
+    {addReassignEmployee && <DirectoryShortcutForm data={data} save={save} close={() => setAddReassignEmployee(false)}
+      shortcut={{ kind: "employees", fixedBranch: visit.branch_id, select: (id) => setReassignEmployee(String(id)) }} />}
+    </>
   );
 }

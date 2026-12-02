@@ -1,6 +1,8 @@
 import React, { useState, type ReactNode } from "react";
-import { Pagination, useLocalPage } from "./components/pagination";
-import { ActionButton, IconAction } from "./components/layout";
+import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "./components/pagination";
+import { ActionButton, ClearFilters, IconAction } from "./components/layout";
+import { SearchableSelect } from "./components/searchable-select";
+import type { Open } from "./app/navigation";
 import { hasSection } from "@fieldvisit/contracts/permissions";
 import {
   Activity,
@@ -48,7 +50,7 @@ export function Empty({
     </div>
   );
 }
-type VisitTableRow = Pick<Visit, "id" | "customer" | "address" | "work_order_reference" | "employee_id" | "employee" | "scheduled_at" | "workflow" | "status" | "checklist_exception">;
+type VisitTableRow = Pick<Visit, "id" | "customer" | "address" | "work_order_reference" | "employee_id" | "employee" | "scheduled_at" | "workflow" | "status" | "checklist_exception" | "verification">;
 
 export function VisitTable<Row extends VisitTableRow>({
   rows,
@@ -56,12 +58,14 @@ export function VisitTable<Row extends VisitTableRow>({
   onVisit,
   short = false,
   filterKey = "",
+  firstNumber = 1,
 }: {
   rows: Row[];
   user: SessionUser;
   onVisit?: (visit: Row) => void;
   short?: boolean;
   filterKey?: string;
+  firstNumber?: number;
 }) {
   const page = useLocalPage(rows, filterKey);
   if (!rows.length)
@@ -71,6 +75,7 @@ export function VisitTable<Row extends VisitTableRow>({
       <table>
         <thead>
           <tr>
+            <RowNumberHeading />
             <th>Customer / Location</th>
             <th>Assigned to</th>
             <th>Scheduled</th>
@@ -80,8 +85,9 @@ export function VisitTable<Row extends VisitTableRow>({
           </tr>
         </thead>
         <tbody>
-          {page.items.map((v) => (
+          {page.items.map((v, index) => (
             <tr key={v.id}>
+              <RowNumber value={firstNumber - 1 + rowNumber(index, page.controls)} />
               <td>
                 {onVisit ? <button className="text-row" onClick={() => onVisit(v)}>
                   {v.customer}
@@ -117,6 +123,7 @@ export function VisitTable<Row extends VisitTableRow>({
               {!short && <td>{v.workflow}</td>}
               <td>
                 <Badge>{v.status}</Badge>
+                {v.verification === "Location pending review" && <span className="cell-sub">Site pin pending review</span>}
                 {v.checklist_exception && <span className="cell-sub">Reading outside expected range</span>}
               </td>
               {onVisit && <td className="table-actions">
@@ -168,12 +175,14 @@ export function Dashboard({
   onNew,
   onVisit,
   navigate,
+  open,
 }: {
   data: Workspace;
   overview: (status: VisitStatus) => void;
   onNew?: () => void;
   onVisit: (visit: Visit) => void;
   navigate: (page: "employees" | "visits" | "customers" | "workflows", options?: { review?: boolean }) => void;
+  open: Open;
 }) {
   const [range, setRange] = useState(7);
   const user = data.user;
@@ -203,7 +212,21 @@ export function Dashboard({
   );
   const activePeople = data.employees.filter((e) => e.status === "Active");
   const upcoming = todays.filter((v) => v.status === "Scheduled").slice(0, 3);
-  const forReview = data.visits.filter((visit) => ["Pending review", "Investigating"].includes(visit.review)).length;
+  const forReview = data.visits.filter((visit) => ["Pending review", "Investigating"].includes(visit.review) || visit.verification === "Location pending review").length;
+  const activeCustomers = data.customers.filter((item) => item.status === "Active");
+  const siteCustomer = activeCustomers.find((customer) =>
+    data.locations.some((site) => site.customer_id === customer.id && site.status === "Active") &&
+    activePeople.some((person) => person.branch_id === customer.branch_id));
+  const customerWithSite = activeCustomers.find((customer) => data.locations.some((site) => site.customer_id === customer.id && site.status === "Active"));
+  const setup = [
+    { label: "Add a customer", done: Boolean(activeCustomers.length), start: () => open("customers") },
+    { label: "Add a customer site", done: Boolean(customerWithSite), start: () =>
+      activeCustomers.length === 1 ? open("locations", { customer_id: activeCustomers[0].id }) : navigate("customers") },
+    { label: "Add a technician in the same branch", done: Boolean(siteCustomer), start: () =>
+      open("employees", { branch_id: customerWithSite?.branch_id }) },
+    { label: "Create a visit type", done: Boolean(data.workflows.length), start: () => open("workflows") },
+  ];
+  const nextSetup = setup.find((step) => !step.done);
   return (
     <>
       <div className="page-title">
@@ -226,14 +249,21 @@ export function Dashboard({
           )}
         </div>
       </div>
-      {user.role === "owner" && data.visits.length === 0 && (
-        <section className="panel">
-          <div className="section-head"><h2>Set up your first visit</h2></div>
-          <div className="detail-actions">
-            <button className="secondary" onClick={() => navigate("employees")}>1. Add yourself or an employee</button>
-            <button className="secondary" onClick={() => navigate("customers")}>2. Add a customer and site</button>
-            <button className="secondary" onClick={() => navigate("workflows")}>3. Create a visit type</button>
-            <ActionButton icon={CalendarPlus} onClick={onNew}>4. Schedule a visit</ActionButton>
+      {user.role === "owner" && data.visits.length === 0 && onNew && (
+        <section className="panel first-visit-setup">
+          <div className="section-head">
+            <div><h2>Set up your first visit</h2><p>{setup.filter((step) => step.done).length} of {setup.length} setup steps complete</p></div>
+          </div>
+          <ul>
+            {setup.map((step) => <li key={step.label} data-complete={step.done}>
+              <CheckCircle2 size={18} aria-hidden="true" />
+              <span>{step.label}<small>{step.done ? "Complete" : "Pending"}</small></span>
+            </li>)}
+          </ul>
+          <div className="first-visit-action">
+            <ActionButton icon={nextSetup ? ChevronRight : CalendarPlus} className="primary" onClick={nextSetup?.start ?? onNew}>
+              {nextSetup?.label ?? "Schedule first visit"}
+            </ActionButton>
           </div>
         </section>
       )}
@@ -307,15 +337,16 @@ export function Dashboard({
               <h2>Visit activity</h2>
               <p>Scheduled and completed visits by day</p>
             </div>
-            <select
-              className="compact-select"
-              value={range}
-              onChange={(e) => setRange(Number(e.target.value))}
-              aria-label="Visit activity range"
-            >
-              <option value="7">Last 7 days</option>
-              <option value="14">Last 14 days</option>
-            </select>
+            <div className="filter-actions">
+              <SearchableSelect
+                className="compact-select"
+                value={range}
+                onChange={(e) => setRange(Number(e.target.value))}
+                label="Visit activity range"
+                options={[[7, "Last 7 days"], [14, "Last 14 days"]]}
+              />
+              <ClearFilters active={range !== 7} onClear={() => setRange(7)} />
+            </div>
           </div>
           <div className="legend">
             <span>

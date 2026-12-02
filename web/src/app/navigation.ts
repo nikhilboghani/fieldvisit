@@ -38,7 +38,7 @@ export type Open = (kind: EntityFormKind, record?: Editable) => void;
 export type VisitLink = (visit?: Visit) => void;
 export type NewVisit = (prefill?: string) => void;
 export type ModalState =
-  | { kind: "newVisit"; prefill?: string }
+  | { kind: "newVisit"; prefill?: string; locationId?: number; returnFrom?: Visit; returnInstructions?: string }
   | { kind: EntityFormKind; record?: Editable }
   | { kind: "invitation"; link: string };
 
@@ -111,6 +111,7 @@ export const settingPaths = {
 export type Setting = keyof typeof settingPaths;
 export const signInPath = "/sign-in";
 export const visitPath = (id: number) => pagePaths.visits + "/" + id;
+export const customerPath = (id: number) => pagePaths.customers + "/" + id;
 export function canOpenSetting(user: SessionUser, setting: Setting) {
   if (setting === "account") return true;
   if (user.role === "technician") return false;
@@ -131,11 +132,13 @@ type RouteHandle =
   | { kind: "home" }
   | { kind: "sign-in" }
   | { kind: "visit" }
+  | { kind: "customer" }
   | { kind: "page"; page: Page; setting?: Setting }
   | { kind: "redirect"; to: string };
-export type AppRoute = Exclude<RouteHandle, { kind: "visit" }>
+export type AppRoute = Exclude<RouteHandle, { kind: "visit" | "customer" }>
   | { kind: "missing" }
-  | { kind: "visit"; id: number };
+  | { kind: "visit"; id: number }
+  | { kind: "customer"; id: number };
 
 const aliases = {
   "/overview": pagePaths.overview,
@@ -149,6 +152,7 @@ const definitions: (RouteObject & { handle: RouteHandle })[] = [
   { path: "/", handle: { kind: "home" } },
   { path: signInPath, handle: { kind: "sign-in" } },
   { path: pagePaths.visits + "/:id", handle: { kind: "visit" } },
+  { path: pagePaths.customers + "/:id", handle: { kind: "customer" } },
   ...(Object.keys(pagePaths) as Page[]).map((page) => ({
     path: pagePaths[page], handle: { kind: "page" as const, page },
   })),
@@ -162,10 +166,10 @@ export function matchAppRoute(pathname: string): AppRoute {
   const match = matchRoutes(definitions, pathname)?.at(-1);
   const handle: RouteHandle | undefined = match?.route.handle;
   if (!handle) return { kind: "missing" };
-  if (handle.kind === "visit") {
+  if (handle.kind === "visit" || handle.kind === "customer") {
     const raw = match?.params.id ?? "";
     const id = Number(raw);
-    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(id) ? { kind: "visit", id } : { kind: "missing" };
+    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(id) ? { kind: handle.kind, id } : { kind: "missing" };
   }
   if (handle.kind === "home" || handle.kind === "sign-in") return { kind: handle.kind };
   return handle;

@@ -16,3 +16,4 @@ visitRoutes.get("/visits", visits.list);
 visitRoutes.get("/reports/visits", visits.report);
 visitRoutes.post("/visits", visits.schedule);
 visitRoutes.patch("/visits/:id", visits.change);
+visitRoutes.patch("/visits/:id/site-pin", visits.decideSitePin);

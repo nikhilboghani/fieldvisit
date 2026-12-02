@@ -35,6 +35,7 @@ export function snapshot(user: User) {
       employees: hasSection(effective, "employees") ? (await directory.list(db, "employees", user)).map((row) => visibleDirectory(effective, "employees", row)) : [],
       customers: hasSection(effective, "customers") ? (await directory.list(db, "customers", user)).map((row) => visibleDirectory(effective, "customers", row)) : [],
       locations: hasSection(effective, "customers") ? (await directory.list(db, "locations", user)).map((row) => visibleDirectory(effective, "locations", row)) : [],
+      siteAddressSearch: Boolean(config.geocodingKey) || !config.secure,
       workflows: hasSection(effective, "workflows") ? await directory.list(db, "workflows", user) : [],
       visits: hasSection(effective, "visits") ? await visits.list(db, effective) : [],
       followups: hasSection(effective, "followups") ? await workspace.followups(db, user) : [],

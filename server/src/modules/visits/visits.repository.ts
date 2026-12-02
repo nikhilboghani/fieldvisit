@@ -76,6 +76,8 @@ export async function assignedToAccount(
       location: {
         select: {
           ...locationFields,
+          latitude: true,
+          longitude: true,
           customer: { select: { name: true } },
         },
       },
@@ -83,11 +85,12 @@ export async function assignedToAccount(
       branch: { select: { dispatch_contact_name: true, dispatch_phone: true } },
     },
   });
-  return rows.map(({ location: { name, address, customer, ...site }, branch: dispatch, workflow, scheduled_at, status, execution, photos, checklist_items, ...visit }) => visibleAssignment(user, {
+  return rows.map(({ location: { name, address, customer, latitude, longitude, ...site }, branch: dispatch, workflow, scheduled_at, status, execution, photos, checklist_items, ...visit }) => visibleAssignment(user, {
     ...visit,
     scheduled_at: scheduled_at.toISOString(),
     status: status as VisitStatus,
     execution: execution as VisitExecution,
+    site_pin_needed: latitude === null || longitude === null,
     photos: photos.map(toPhoto),
     location: name,
     address,

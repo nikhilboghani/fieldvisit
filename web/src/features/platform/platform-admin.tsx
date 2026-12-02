@@ -5,8 +5,8 @@ import type {
   PlatformOrganization,
   VisitDetails,
 } from "@fieldvisit/contracts";
-import { Header, SearchBox, IconAction } from "../../components/layout";
-import { Pagination, useLocalPage } from "../../components/pagination";
+import { ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { Empty, Badge } from "../../dashboard";
 import { api, errorText } from "../../lib";
 import { Modal } from "../../forms";
@@ -74,7 +74,11 @@ export function PlatformAdmin() {
       <section className="panel">
         <div className="section-head">
           <h2>Workspaces</h2>
-          <SearchBox value={query} onChange={setQuery} placeholder="Search companies" />
+          <div className="filter-actions">
+            <SearchBox value={query} onChange={setQuery} placeholder="Search companies" />
+            <ClearFilters active={Boolean(query) || companies.controls.page > 1}
+              onClear={() => { setQuery(""); companies.controls.change(1); }} />
+          </div>
         </div>
         {loading ? (
           <Empty text="Loading workspaces..." />
@@ -85,6 +89,7 @@ export function PlatformAdmin() {
             <table>
               <thead>
                 <tr>
+                  <RowNumberHeading />
                   <th>Company</th>
                   <th>Time zone</th>
                   <th>Active accounts</th>
@@ -92,8 +97,9 @@ export function PlatformAdmin() {
                 </tr>
               </thead>
               <tbody>
-                {companies.items.map((org) => (
+                {companies.items.map((org, index) => (
                   <tr key={org.id}>
+                    <RowNumber value={rowNumber(index, companies.controls)} />
                     <td>{org.name}</td>
                     <td>{org.timezone}</td>
                     <td>{org.active_accounts}</td>
@@ -174,6 +180,7 @@ export function PlatformAdmin() {
             <table>
               <thead>
                 <tr>
+                  <RowNumberHeading />
                   <th>Name</th>
                   <th>Email</th>
                   <th>Role</th>
@@ -181,8 +188,9 @@ export function PlatformAdmin() {
                 </tr>
               </thead>
               <tbody>
-                {accounts.items.map((member) => (
+                {accounts.items.map((member, index) => (
                   <tr key={member.id}>
+                    <RowNumber value={rowNumber(index, accounts.controls)} />
                     <td>{member.name}</td>
                     <td>{member.email}</td>
                     <td>{roleLabels[member.role]}</td>
@@ -201,6 +209,7 @@ export function PlatformAdmin() {
               <table>
                 <thead>
                   <tr>
+                    <RowNumberHeading />
                     <th>Visit type</th>
                     <th>Customer</th>
                     <th>Assigned to</th>
@@ -212,8 +221,9 @@ export function PlatformAdmin() {
                   </tr>
                 </thead>
                 <tbody>
-                  {details.recent_visits.map((visit) => (
+                  {details.recent_visits.map((visit, index) => (
                     <tr key={visit.id}>
+                      <RowNumber value={index + 1} />
                       <td><button className="text-row" onClick={() => setVisit(visit)}>{visit.visit_type}</button></td>
                       <td>{visit.customer} · {visit.location}
                         {visit.work_order_reference && <span className="cell-sub">{visit.work_order_reference}</span>}
@@ -279,8 +289,10 @@ function WorkspaceRecords({ records }: { records: PlatformDetails["records"] }) 
       </div>
       {table.rows.length === 0 ? <Empty text="No records yet." /> : <div className="table-scroll">
         <table aria-label={table.name}>
-          <thead><tr>{table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
-          <tbody>{page.items.map((row, index) => <tr key={index}>{row.map((cell, col) => <td key={col}>{cell ?? "—"}</td>)}</tr>)}</tbody>
+          <thead><tr><RowNumberHeading />{table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+          <tbody>{page.items.map((row, index) => (
+            <tr key={index}><RowNumber value={rowNumber(index, page.controls)} />{row.map((cell, col) => <td key={col}>{cell ?? "—"}</td>)}</tr>
+          ))}</tbody>
         </table>
       </div>}
       <Pagination {...page.controls} label={table.name} />

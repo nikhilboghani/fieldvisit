@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { CalendarDays, RefreshCw } from "lucide-react";
+import { Navigation, RefreshCw } from "lucide-react";
 import type { Assignment, SessionUser } from "@fieldvisit/contracts";
 import { hasSection } from "@fieldvisit/contracts/permissions";
 import { resolveChecklist } from "@fieldvisit/contracts/checklists";
 import { phoneHref } from "@fieldvisit/contracts/phone";
-import { ActionButton, Brand, Header } from "../../components/layout";
+import { ActionButton, Brand, ClearFilters, Header } from "../../components/layout";
 import { Badge, Empty } from "../../dashboard";
-import { Pagination, useRemotePage } from "../../components/pagination";
+import { Field } from "../../forms";
+import { Pagination, rowNumber, useRemotePage } from "../../components/pagination";
 import { Notifications } from "../../components/notifications";
 import { currentDay, errorText, formatTime } from "../../lib";
 import { VisitWork } from "./visit-work";
@@ -54,7 +55,8 @@ function FieldNavigation({ user, logout }: { user: SessionUser; logout: () => Pr
 }
 
 function AssignmentList({ user, standalone }: { user: SessionUser; standalone: boolean }) {
-  const [date, setDate] = useState(() => currentDay(user));
+  const today = currentDay(user);
+  const [date, setDate] = useState(today);
   const results = useRemotePage<Assignment>("/assignments", date ? { date } : {});
   return (
       <section className={standalone ? "page" : undefined}>
@@ -64,36 +66,29 @@ function AssignmentList({ user, standalone }: { user: SessionUser; standalone: b
           </ActionButton>
         </Header>
         <div className="assignment-filters">
-          <label>
-            <span>Visit date</span>
-            <input
-              type="date"
-              value={date}
-              onChange={(event) => setDate(event.target.value)}
-            />
-          </label>
-          <ActionButton icon={CalendarDays} onClick={() => setDate(currentDay(user))}>
-            Today
-          </ActionButton>
+          <Field label="Visit date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
           <button className="secondary" onClick={() => setDate("")}>
             All dates
           </button>
+          <ClearFilters active={date !== today || results.controls.page > 1} title="Return to today"
+            onClear={() => { setDate(today); results.controls.change(1); }} />
         </div>
         {results.error && <p className="form-error" role="alert">{results.error}</p>}
         {results.loading && <p role="status">Loading assignments…</p>}
         {!results.loading && !results.error && results.items.length === 0 && (
           <Empty text={date ? "No visits scheduled for this date." : "No assigned visits."} />
         )}
-        {results.items.map((visit) => (
-          <AssignmentCard key={visit.id} visit={visit} user={user} refresh={results.reload} />
+        {results.items.map((visit, index) => (
+          <AssignmentCard key={visit.id} visit={visit} number={rowNumber(index, results.controls)} user={user} refresh={results.reload} />
         ))}
         <Pagination {...results.controls} label="Assignments" />
       </section>
   );
 }
 
-function AssignmentCard({ visit, user, refresh }: {
+function AssignmentCard({ visit, number, user, refresh }: {
   visit: Assignment;
+  number: number;
   user: SessionUser;
   refresh: () => Promise<void>;
 }) {
@@ -110,11 +105,17 @@ function AssignmentCard({ visit, user, refresh }: {
   return (
     <details className="panel assignment-card">
       <summary>
-        <strong>{visit.customer} · {visit.location}</strong>
+        <strong><span className="list-row-number">{number}. </span>{visit.customer} · {visit.location}</strong>
         <span>{scheduled} · {visit.workflow} <Badge>{visit.status}</Badge></span>
       </summary>
       <div className="assignment-details">
-        <p>{visit.address}</p>
+        <div className="assignment-address">
+          <p>{visit.address}</p>
+          {visit.address && <a className="secondary link-button" target="_blank" rel="noreferrer"
+            href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.address)}`}>
+            <Navigation size={16} aria-hidden="true" /> Get directions
+          </a>}
+        </div>
         {visit.work_order_reference && <p>Work order {visit.work_order_reference}</p>}
         <SiteDetails site={visit.site} />
         {(dispatch?.dispatch_contact_name || dispatch?.dispatch_phone) && (

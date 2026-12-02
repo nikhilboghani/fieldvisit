@@ -6,7 +6,7 @@ import * as visits from "./visits.repository.js";
 import { notifyVisit } from "./notifications.js";
 import { checklistResponses } from "./visit-checklist.js";
 import { requireSection } from "../workspace/access.js";
-import type { SectionAction } from "@fieldvisit/contracts/permissions";
+import { hasField, type SectionAction } from "@fieldvisit/contracts/permissions";
 
 export function requireFieldAccess(user: User, action: SectionAction = "view") {
   if (user.role !== "technician" && !(user.role === "owner" && user.employee_id !== null))
@@ -43,14 +43,18 @@ export function executeVisit(user: User, id: number, body: Record<string, unknow
       throw new HttpError(409, "This visit changed. Refresh your assignments and try again.");
     if (action === "check-in") {
       if (visit.status !== "Scheduled") throw new HttpError(409, "This visit is no longer scheduled.");
-      const check_in = recordLocation(visit.location, body);
+      const suggestPin = body.suggest_site_pin === true && (visit.location.latitude === null || visit.location.longitude === null);
+      const check_in = recordLocation(visit.location, suggestPin ? { ...body, reason: "Arrival pin suggested for manager review." } : body);
+      if (suggestPin && (check_in.accuracy === undefined || check_in.accuracy > Math.min(visit.location.radius, 100)))
+        throw new HttpError(422, "Your location is too imprecise to suggest a site pin. Try again near the entrance or explain what happened.");
       await visits.update(db, user, id, {
         status: "In progress",
-        verification: check_in.result === "Verified" ? "Verified" : "Location exception",
-        execution: { ...execution, check_in },
+        verification: suggestPin ? "Location pending review" : check_in.result === "Verified" ? "Verified" : "Location exception",
+        execution: { ...execution, check_in, ...(suggestPin && { site_pin_review: { status: "Pending" } }) },
       });
       await visits.audit(db, user, id, "Checked in", locationSummary(check_in));
-      if (check_in.reason) await notifyVisit(db, user.org_id, id, "managers", "A technician recorded a check-in exception.");
+      if (check_in.reason) await notifyVisit(db, user.org_id, id, "managers", suggestPin
+        ? "A technician suggested an arrival pin for this site." : "A technician recorded a check-in exception.");
       return { id };
     }
 
@@ -65,13 +69,16 @@ export function executeVisit(user: User, id: number, body: Record<string, unknow
     }
     if (action === "check-out") {
       if (execution.check_out) throw new HttpError(409, "Checkout has already been recorded.");
-      const check_out = recordLocation(visit.location, body);
+      const pendingPin = execution.site_pin_review?.status === "Pending";
+      const awaitingPin = pendingPin && body.position != null && !body.reason &&
+        (visit.location.latitude === null || visit.location.longitude === null);
+      const check_out = recordLocation(visit.location, awaitingPin ? { ...body, reason: "The site pin is awaiting manager review." } : body);
       await visits.update(db, user, id, {
-        ...(check_out.result !== "Verified" && { verification: "Location exception" }),
+        ...(check_out.result !== "Verified" && !pendingPin && { verification: "Location exception" }),
         execution: { ...execution, check_out },
       });
       await visits.audit(db, user, id, "Checked out", locationSummary(check_out));
-      if (check_out.reason) await notifyVisit(db, user.org_id, id, "managers", "A technician recorded a checkout exception.");
+      if (check_out.reason && !awaitingPin) await notifyVisit(db, user.org_id, id, "managers", "A technician recorded a checkout exception.");
       return { id };
     }
 
@@ -140,6 +147,43 @@ export function executeVisit(user: User, id: number, body: Record<string, unknow
     });
     await visits.audit(db, user, id, correction ? "Correction submitted" : "Visit submitted", outcome);
     await notifyVisit(db, user.org_id, id, "managers", correction ? "A corrected visit is ready for review." : "A visit is ready for review.");
+    return { id };
+  }, user.org_id);
+}
+
+export function reviewSitePin(user: User, id: number, body: Record<string, unknown>) {
+  requireSection(user, "visits", "review");
+  if (!hasField(user, "visitGps") || !hasField(user, "siteGeofence", "edit"))
+    throw new HttpError(403, "Reviewing a site pin requires access to visit GPS and permission to edit site geofences.");
+  const action = choose(body.action, ["approve", "dismiss"], "Pin decision");
+  const version = int(body.version, "Version");
+  return transaction(async (db) => {
+    const visit = await visits.find(db, user, id, true);
+    const execution = visit.execution as VisitExecution;
+    if (visit.version !== version || execution.site_pin_review?.status !== "Pending")
+      throw new HttpError(409, "This visit or suggestion changed. Refresh the visit and try again.");
+    const point = execution.check_in;
+    if (action === "approve") {
+      if (point?.latitude === undefined || point.longitude === undefined)
+        throw new HttpError(409, "This visit has no arrival pin to approve.");
+      const updated = await db.location.updateMany({
+        where: {
+          id: visit.location_id, org_id: user.org_id, status: "Active",
+          ...(user.branch_id !== null && { customer: { branch_id: user.branch_id } }),
+          OR: [{ latitude: null }, { longitude: null }],
+        },
+        data: { latitude: point.latitude, longitude: point.longitude },
+      });
+      if (!updated.count)
+        throw new HttpError(409, "The site already has a saved pin or is inactive. You can dismiss this suggestion.");
+    }
+    const approved = action === "approve";
+    await visits.update(db, user, id, {
+      verification: "Location exception",
+      execution: { ...execution, site_pin_review: { status: approved ? "Approved" : "Dismissed", reviewed_at: new Date().toISOString() } },
+    });
+    await visits.audit(db, user, id, approved ? "Site pin approved" : "Site pin suggestion dismissed");
+    await notifyVisit(db, user.org_id, id, "employee", approved ? "Your suggested site pin was saved." : "Your site pin suggestion was dismissed.");
     return { id };
   }, user.org_id);
 }

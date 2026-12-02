@@ -32,19 +32,18 @@ export function ChecklistInputs({ items, completed, answers, errors, toggle, ans
             <label className="check"><input type="checkbox" checked={completed.includes(index)}
               onChange={(event) => toggle(index, event.target.checked)} />{label}</label>
           ) : item.kind === "yes_no" ? (
-            <Pick label={label} first="Choose Yes or No" options={[["yes", "Yes"], ["no", "No"]]}
+            <Pick label={label} first="Choose Yes or No" options={[["yes", "Yes"], ["no", "No"]]} error={error}
               value={value === true ? "yes" : value === false ? "no" : ""}
               onChange={(event) => answer(index, event.target.value ? event.target.value === "yes" : undefined)} />
           ) : item.kind === "number" ? (
             <Field label={label} type="number" step="any" inputMode="decimal" placeholder="Enter the measured value"
-              hint={expected(item)} aria-invalid={Boolean(error)} value={typeof value === "boolean" ? "" : value ?? ""}
+              hint={expected(item)} error={error} value={typeof value === "boolean" ? "" : value ?? ""}
               onChange={(event) => answer(index, event.target.value || undefined)} />
           ) : (
-            <Field label={label}><textarea rows={2} maxLength={1000} placeholder="Enter what you observed"
-              aria-invalid={Boolean(error)} value={typeof value === "string" ? value : ""}
+            <Field label={label} error={error}><textarea rows={2} maxLength={1000} placeholder="Enter what you observed"
+              value={typeof value === "string" ? value : ""}
               onChange={(event) => answer(index, event.target.value || undefined)} /></Field>
           )}
-          {error && <p className="field-error" role="alert">{error}</p>}
           {outsideExpectedRange(item, reading) && <p className="field-error">Outside expected range. Record the value you measured.</p>}
         </div>;
       })}

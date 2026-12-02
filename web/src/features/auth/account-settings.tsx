@@ -6,12 +6,12 @@ import type {
   TeamAccount,
   Workspace,
 } from "@fieldvisit/contracts";
-import { Field, Form, Modal, Pick, type Save } from "../../forms";
+import { canAddBranch, DirectoryShortcutForm, Field, Form, Modal, Pick, type Save } from "../../forms";
 import { authConfigured, requestPasswordReset } from "../../auth";
 import { Badge, Empty } from "../../dashboard";
-import { errorText, initials } from "../../lib";
-import { ActionButton, SearchBox, IconAction } from "../../components/layout";
-import { Pagination, useLocalPage } from "../../components/pagination";
+import { availableBranches, errorText, initials } from "../../lib";
+import { ActionButton, ClearFilters, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { settingPaths } from "../../app/navigation";
 
 export const roleLabels = {
@@ -54,6 +54,8 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
     member: TeamAccount;
     action: keyof typeof actionLabels;
   } | null>(null);
+  const [editBranch, setEditBranch] = useState("");
+  const [addingBranch, setAddingBranch] = useState(false);
   const [renewing, setRenewing] = useState<number | null>(null);
   const [error, setError] = useState("");
   async function renew(member: TeamAccount) {
@@ -69,7 +71,10 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
   }
   function memberAction(member: TeamAccount, action: keyof typeof actionLabels) {
     return <IconAction icon={actionIcons[action]} label={`${actionLabels[action]} for ${member.name}`}
-      danger={action === "disable" || action === "cancel"} onClick={() => setChange({ member, action })} />;
+      danger={action === "disable" || action === "cancel"} onClick={() => {
+        setEditBranch(String(member.branch_id ?? ""));
+        setChange({ member, action });
+      }} />;
   }
   return (
     <>
@@ -81,6 +86,24 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
           </div>
           <button className="primary" onClick={invite}><Plus size={16} /> Invite team member</button>
         </div>
+        <details className="team-role-guide">
+          <summary>
+            <span className="team-role-guide-label">
+              <strong>Role guide</strong>
+              <small>Standard responsibilities; actual access follows your workspace permissions.</small>
+            </span>
+            <span className="team-role-guide-count">4 roles</span>
+          </summary>
+          <dl className="team-role-guide-roles">
+            {Object.entries(roleDescriptions).map(([role, description]) => (
+              <div key={role}>
+                <dt>{roleLabels[role as keyof typeof roleLabels]}</dt>
+                <dd>{description}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="team-role-guide-link"><Link to={settingPaths.permissions}>Edit role permissions</Link></div>
+        </details>
         {error && (
           <p className="form-error settings-error" role="alert">
             {error}
@@ -90,6 +113,9 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
           <SearchBox value={query} onChange={setQuery} placeholder="Search name, email, or branch" />
           <Pick label="Role" aria-label="Role" first="All roles" options={Object.entries(roleLabels)} value={role} onChange={(event) => setRole(event.target.value)} />
           <Pick label="Status" aria-label="Status" first="All statuses" options={statuses} value={status} onChange={(event) => setStatus(event.target.value)} />
+          <ClearFilters active={Boolean(query || role || status || page.controls.page > 1)} onClear={() => {
+            setQuery(""); setRole(""); setStatus(""); page.controls.change(1);
+          }} />
           <span className="result-count">{filtered.length} of {data.users.length} accounts</span>
         </div>
         {page.items.length ? (
@@ -97,6 +123,7 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
             <table className="settings-table" role="table" aria-label="Team accounts">
               <thead>
                 <tr>
+                  <RowNumberHeading />
                   <th>Name</th>
                   <th>Role</th>
                   <th>Branch</th>
@@ -105,8 +132,9 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
                 </tr>
               </thead>
               <tbody role="rowgroup">
-                {page.items.map((member) => (
+                {page.items.map((member, index) => (
                   <tr key={member.id} role="row">
+                    <RowNumber value={rowNumber(index, page.controls)} />
                     <td role="cell">
                       <strong>{member.name}</strong>
                       <span className="cell-sub">{member.email}</span>
@@ -141,29 +169,12 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
         ) : <Empty icon={Users} text={data.users.length ? "No accounts match these filters." : "No team accounts are available."} />}
         <Pagination {...page.controls} label="Team access" />
       </section>
-      <section className="panel settings-panel">
-        <div className="section-head">
-          <div>
-            <h2>Role guide</h2>
-            <p>These are the standard responsibilities for each role. Your workspace’s permission settings determine its access.</p>
-          </div>
-        </div>
-        <dl className="settings-role-list">
-          {Object.entries(roleDescriptions).map(([role, description]) => (
-            <div key={role}>
-              <dt>{roleLabels[role as keyof typeof roleLabels]}</dt>
-              <dd>{description}</dd>
-            </div>
-          ))}
-        </dl>
-        <div className="settings-link"><Link to={settingPaths.permissions}>Edit role permissions</Link></div>
-      </section>
       {change && (
         <Modal
           title={actionLabels[change.action]}
           close={() => setChange(null)}
         >
-          <p>
+          <p className="modal-notice">
             <strong>{change.member.name}</strong><span className="cell-sub">{change.member.email}</span>
           </p>
           <Form
@@ -199,11 +210,14 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
                 <Pick
                   label="Branch"
                   name="branch_id"
-                  options={data.branches.map((branch) => [
+                  options={availableBranches(data).map((branch) => [
                     branch.id,
                     branch.name,
                   ])}
-                  defaultValue={change.member.branch_id ?? ""}
+                  first="Select a branch"
+                  value={editBranch}
+                  onChange={(event) => setEditBranch(event.target.value)}
+                  add={canAddBranch(data) ? { label: "Add branch", onClick: () => setAddingBranch(true) } : undefined}
                   required
                 />
               </>
@@ -221,9 +235,11 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
                 }
               </p>
             )}
-          </Form>
+        </Form>
         </Modal>
       )}
+      {addingBranch && <DirectoryShortcutForm data={data} save={save} close={() => setAddingBranch(false)}
+        shortcut={{ kind: "branches", select: (id) => setEditBranch(String(id)) }} />}
     </>
   );
 }
@@ -259,7 +275,7 @@ export function AccountSettings({
         >
           <Field label="Full name" name="name" defaultValue={user.name} autoComplete="name" maxLength={150} required />
           <Field label="Sign-in email" aria-label="Sign-in email" type="email" value={user.email} readOnly hint="Use this email when signing in or recovering your account." />
-          </Form>
+        </Form>
         <dl className="settings-facts">
           <div><dt>Workspace</dt><dd>{user.organization}</dd></div>
           <div><dt>Branch access</dt><dd>{user.branch_id === null ? "All branches" : branch ?? "Assigned branch"}</dd></div>

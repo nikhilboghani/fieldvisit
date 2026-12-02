@@ -7,7 +7,7 @@ import {
 } from "@fieldvisit/contracts/permissions";
 import type { TeamAccount, Workspace } from "@fieldvisit/contracts";
 import { Form, Pick, type Save } from "../../forms";
-import { ActionButton, SearchBox } from "../../components/layout";
+import { ActionButton, ClearFilters, SearchBox } from "../../components/layout";
 import { roleLabels } from "../auth/account-settings";
 import { settingPaths } from "../../app/navigation";
 
@@ -122,6 +122,7 @@ function PolicyEditor({ role, baseline, save }: {
             if (event.key === "Enter") event.preventDefault();
           }}>
             <SearchBox value={query} onChange={setQuery} placeholder="Find a field or section" />
+            <ClearFilters active={Boolean(query)} onClear={() => setQuery("")} />
           </div>
           {!matches.length && <p className="permission-hint" role="status">No fields match your search.</p>}
           {matches.length > 0 && <PermissionMatrix label="Field permissions" allLabel="All displayed field permissions" columns={fieldColumns} all={fieldAll}

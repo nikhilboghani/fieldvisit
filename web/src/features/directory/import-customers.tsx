@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Download, Eye, Upload } from "lucide-react";
 import { ActionButton } from "../../components/layout";
-import type { Branch, CustomerImportPreview } from "@fieldvisit/contracts";
+import type { Workspace, CustomerImportPreview } from "@fieldvisit/contracts";
 import { Pagination, useLocalPage } from "../../components/pagination";
-import { Field, Form, Modal, Pick } from "../../forms";
-import { api, errorText } from "../../lib";
+import { canAddBranch, DirectoryShortcutForm, Field, Form, Modal, Pick, type Save } from "../../forms";
+import { api, availableBranches, errorText } from "../../lib";
 
 function downloadTemplate() {
   const text = "name,contact,email,phone,location,address,latitude,longitude,site_contact_name,site_contact_phone,arrival_instructions,customer_code,category,operating_hours\r\nExample Customer,,,,Main site,10 Example Road,,,Site supervisor,,Sign in at reception,CUST-104,Commercial,Mon-Fri 09:00-17:00\r\n";
@@ -16,12 +16,15 @@ function downloadTemplate() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ImportCustomers({ branches, close, refresh }: {
-  branches: Pick<Branch, "id" | "name">[];
+export function ImportCustomers({ data, close, refresh, save }: {
+  data: Workspace;
+  save: Save;
   close: () => void;
   refresh: () => Promise<unknown>;
 }) {
+  const branches = availableBranches(data);
   const [branch, setBranch] = useState(String(branches[0]?.id ?? ""));
+  const [addingBranch, setAddingBranch] = useState(false);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<CustomerImportPreview>();
   const [busy, setBusy] = useState(false);
@@ -44,12 +47,19 @@ export function ImportCustomers({ branches, close, refresh }: {
     finally { setBusy(false); }
   }
   return (
+    <>
     <Modal title="Import customers" close={close}>
-      <p>Import up to 100 customers into one branch. Include a site name and address to create a visit location.</p>
-      <ActionButton icon={Download} className="link-button" onClick={downloadTemplate}>Download CSV template</ActionButton>
-      <Form grid={false} button="Preview CSV" buttonIcon={Eye} onSave={() => run(false)}>
+      <div className="modal-notice">
+        <p>Import up to 100 customers into one branch. Include a site name and address to create a visit location.</p>
+        <ActionButton icon={Download} className="link-button" onClick={downloadTemplate}>Download CSV template</ActionButton>
+      </div>
+      <Form grid={false} button="Preview CSV" buttonIcon={Eye} onSave={async () => {
+        setBusy(true);
+        try { await run(false); } finally { setBusy(false); }
+      }}>
         <Pick label="Branch" name="branch_id" value={branch} required disabled={busy}
           onChange={(event) => { setBranch(event.target.value); setPreview(undefined); }}
+          add={!busy && canAddBranch(data) ? { label: "Add branch", onClick: () => setAddingBranch(true) } : undefined}
           options={branches.map((row) => [row.id, row.name])} />
         <Field label="Customer CSV" name="csv" type="file" accept=".csv,text/csv" required disabled={busy}
           onChange={(event) => { setFile(event.target.files?.[0]); setPreview(undefined); }} />
@@ -71,5 +81,8 @@ export function ImportCustomers({ branches, close, refresh }: {
         </section>
       )}
     </Modal>
+    {addingBranch && <DirectoryShortcutForm data={data} save={save} close={() => setAddingBranch(false)}
+      shortcut={{ kind: "branches", select: (id) => { setBranch(String(id)); setPreview(undefined); } }} />}
+    </>
   );
 }

@@ -2,8 +2,9 @@ import { useState } from "react";
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import type { Visit, VisitStatus, Workspace } from "@fieldvisit/contracts";
 import { visitStatuses, type Filters, type NewVisit, type VisitLink } from "../../app/navigation";
-import { ActionButton, Header, SearchBox, IconAction } from "../../components/layout";
-import { Pagination, useRemotePage } from "../../components/pagination";
+import { ActionButton, ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
+import { Pagination, rowNumber, useRemotePage } from "../../components/pagination";
+import { SearchableSelect } from "../../components/searchable-select";
 import { VisitTable } from "../../dashboard";
 import { currentDay, dayKey, dayLabel, shiftDay } from "../../lib";
 
@@ -47,8 +48,8 @@ export function Visits({
             onChange={(search) => setFilters({ ...filters, search: search.slice(0, 150) }, true)}
             placeholder="Search visits"
           />
-          <select
-            aria-label="Visit status"
+          <SearchableSelect
+            label="Visit status"
             value={filters.status || ""}
             onChange={(e) =>
               setFilters({
@@ -56,12 +57,9 @@ export function Visits({
                 status: e.target.value as VisitStatus | "",
               })
             }
-          >
-            <option value="">All statuses</option>
-            {visitStatuses.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
+            first="All statuses"
+            options={[...visitStatuses]}
+          />
           <input
             type="date"
             aria-label="Scheduled date"
@@ -78,11 +76,14 @@ export function Visits({
             />
             Needs review
           </label>
+          <ClearFilters active={Boolean(query || filters.status || filters.date || filters.review || results.controls.page > 1)}
+            onClear={() => { results.controls.change(1); setFilters({}, true); }} />
           <span className="result-count">{results.controls.total} visits</span>
         </div>
         {results.loading && <p role="status">Loading visits…</p>}
         {results.error && <p className="form-error" role="alert">{results.error} <ActionButton icon={RefreshCw} className="link-button" onClick={() => void results.reload().catch(() => {})}>Retry</ActionButton></p>}
-        {!results.loading && !results.error && <VisitTable rows={results.items} user={data.user} onVisit={onVisit} />}
+        {!results.loading && !results.error && <VisitTable rows={results.items} user={data.user} onVisit={onVisit}
+          firstNumber={rowNumber(0, results.controls)} />}
         <Pagination {...results.controls} label="Visits" />
       </section>
     </>
@@ -187,6 +188,7 @@ export function Calendar({
         </div>
         <VisitTable
           rows={visits.get(selected) || []}
+          filterKey={selected}
           user={data.user}
           onVisit={onVisit}
         />

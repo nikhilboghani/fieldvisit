@@ -176,7 +176,7 @@ export type Assignment = Pick<
   | "id" | "scheduled_at" | "duration" | "priority" | "status"
   | "customer" | "location" | "address" | "site" | "workflow" | "instructions" | "checklist" | "checklist_items" | "work_order_reference"
   | "version" | "outcome" | "verification" | "review" | "requires_photo" | "requires_signature"
-> & { execution: VisitExecution; photos: VisitPhoto[]; dispatch: DispatchContact };
+> & { execution: VisitExecution; photos: VisitPhoto[]; dispatch: DispatchContact; site_pin_needed?: boolean };
 export interface VisitPhoto {
   id: number;
   source: "camera" | "gallery" | "signature";
@@ -194,6 +194,7 @@ export interface LocationReading {
   reason?: string;
 }
 export interface VisitExecution {
+  site_pin_review?: { status: "Pending" | "Approved" | "Dismissed"; reviewed_at?: string };
   check_in?: LocationReading;
   started_at?: string;
   check_out?: LocationReading;
@@ -272,6 +273,7 @@ export interface Workspace extends DirectoryData {
   users: TeamAccount[];
   companyProfile?: CompanyProfile;
   defaults?: WorkspaceDefaults;
+  siteAddressSearch?: boolean;
   accessPolicies?: Record<ConfigurableRole, PermissionPolicy>;
 }
 

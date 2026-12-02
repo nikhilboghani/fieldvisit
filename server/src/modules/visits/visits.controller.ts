@@ -1,7 +1,7 @@
 import type { RequestHandler } from "express";
 import { currentUser, int } from "../../http.js";
 import * as visits from "./visits.service.js";
-import { executeVisit } from "./execution.service.js";
+import { executeVisit, reviewSitePin } from "./execution.service.js";
 import { visitQuery } from "./visit-list.js";
 
 export const assignments: RequestHandler = async (req, res) => {
@@ -19,6 +19,9 @@ export const execute: RequestHandler = async (req, res) => {
 };
 export const detail: RequestHandler = async (req, res) => {
   res.json(await visits.detail(currentUser(req), int(req.params.id, "Visit")));
+};
+export const decideSitePin: RequestHandler = async (req, res) => {
+  res.json(await reviewSitePin(currentUser(req), int(req.params.id, "Visit"), req.body));
 };
 export const schedule: RequestHandler = async (req, res) => {
   res.status(201).json(await visits.schedule(currentUser(req), req.body));

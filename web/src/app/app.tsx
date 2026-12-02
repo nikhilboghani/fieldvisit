@@ -16,7 +16,7 @@ import { Dashboard } from "../dashboard";
 import { SignIn } from "../features/auth/sign-in";
 import { AccountSettings } from "../features/auth/account-settings";
 import { PlatformAdmin } from "../features/platform/platform-admin";
-import { Directory, entityPages } from "../features/directory/directory";
+import { CustomerDetail, Directory, entityPages } from "../features/directory/directory";
 import { Calendar, Visits } from "../features/visits/pages";
 import { Assignments } from "../features/visits/assignments";
 import { clearVisitDrafts } from "../features/visits/visit-draft";
@@ -25,6 +25,8 @@ import { Followups, Reports } from "../features/workspace/pages";
 import { WorkspaceSettings } from "../features/workspace/settings";
 import {
   EntityForm,
+  Field,
+  LocationForm,
   Modal,
   VisitDetail,
   VisitForm,
@@ -35,6 +37,7 @@ import { api, currentDay, errorText, initials } from "../lib";
 import {
   canOpenPage,
   canOpenSetting,
+  customerPath,
   firstSetting,
   homePath,
   internalLocation,
@@ -57,6 +60,7 @@ import "../styles.css";
 export function App() {
   const location = useLocation();
   const activePath = useRef(location.pathname);
+  const sessionGeneration = useRef(0);
   const go = useNavigate();
   const navigationType = useNavigationType();
   const requested = matchAppRoute(location.pathname);
@@ -70,19 +74,22 @@ export function App() {
   const [previewVisit, setPreviewVisit] = useState<Visit>();
   const [menu, setMenu] = useState(false);
   async function refresh() {
+    const generation = sessionGeneration.current;
     const result = await api<Workspace>("/workspace");
-    setData(result);
+    if (generation === sessionGeneration.current) setData(result);
     return result;
   }
   async function load() {
+    const generation = ++sessionGeneration.current;
     setError("");
     try {
       const result = await api<{ user: SessionUser | null }>("/session");
+      if (generation !== sessionGeneration.current) return;
       if (result.user && result.user.role !== "technician") await refresh();
       else setData(null);
-      setSession(result);
+      if (generation === sessionGeneration.current) setSession(result);
     } catch (err) {
-      setError(errorText(err));
+      if (generation === sessionGeneration.current) setError(errorText(err));
     }
   }
   useEffect(() => {
@@ -101,6 +108,7 @@ export function App() {
     }
     void start();
     const onSessionEnded = () => {
+      sessionGeneration.current++;
       clearVisitDrafts();
       setData(null);
       setModal(null);
@@ -117,11 +125,12 @@ export function App() {
     activePath.current = location.pathname;
     setModal(null);
     setMenu(false);
-    if (navigationType === "PUSH" && requested.kind === "page" && requested.page !== "settings")
+    if (navigationType === "PUSH" && (requested.kind === "customer" || (requested.kind === "page" && requested.page !== "settings")))
       window.scrollTo(0, 0);
   }, [location.pathname]);
   useEffect(() => {
     const title = requested.kind === "page" ? pageLabels[requested.page]
+      : requested.kind === "customer" ? "Customer details"
       : requested.kind === "visit" ? "Visit details"
       : requested.kind === "sign-in" ? "Sign in"
       : requested.kind === "missing" ? "Page not found" : "";
@@ -137,6 +146,7 @@ export function App() {
   }
   async function logout(everywhere = false) {
     await api(everywhere ? "/auth/logout-everywhere" : "/auth/logout", "POST");
+    sessionGeneration.current++;
     clearVisitDrafts();
     setData(null);
     setSession({ user: null });
@@ -168,12 +178,15 @@ export function App() {
     method = "POST",
     keepVisitId?: number,
     close = true,
+    onSaved?: (id: number, snapshot?: Workspace) => void,
   ) {
-    const result = await api<{ invitation?: string; id?: number }>(
+    const generation = sessionGeneration.current;
+    const result = await api<{ invitation?: string; id?: number; ids?: number[] }>(
       path,
       method,
       body,
     );
+    if (generation !== sessionGeneration.current) return;
     if (activePath.current === location.pathname) {
       if (result.invitation) setModal({ kind: "invitation", link: result.invitation });
       else if (close) {
@@ -183,13 +196,16 @@ export function App() {
       }
     }
     setMessage("Changes saved.");
+    let snapshot: Workspace | undefined;
     try {
       if (session?.user?.role === "technician")
         setSession(await api<{ user: SessionUser | null }>("/session"));
-      else await refresh();
+      else snapshot = await refresh();
     } catch (err) {
       setError(errorText(err));
     }
+    const id = result.id ?? result.ids?.[0];
+    if (generation === sessionGeneration.current && id !== undefined) onSaved?.(id, snapshot);
   }
   if (!session)
     return (
@@ -227,7 +243,7 @@ export function App() {
     return <RouteMessage title="Page not found" description="Check the address or return to your workspace." home={homePath(user)} />;
   if (requested.kind === "page" && requested.page === "settings" && !requested.setting)
     return <Navigate replace to={settingPaths[firstSetting(user)]} />;
-  const requestedPage = requested.kind === "visit" ? "visits" : requested.page;
+  const requestedPage = requested.kind === "visit" ? "visits" : requested.kind === "customer" ? "customers" : requested.page;
   const setting = requested.kind === "page" ? requested.setting : undefined;
   const allowed = user.role === "technician"
     ? requestedPage === "my-visits" || setting === "account"
@@ -250,10 +266,13 @@ export function App() {
         {message && <div className="toast" role="status">{message}</div>}
       </>
     );
-  if (!data) return null;
+  if (!data || data.user.id !== user.id || data.user.org_id !== user.org_id) return null;
   const visitFrom = requested.kind === "visit" ? internalLocation(location.state?.visitFrom) : undefined;
   const background = visitFrom && matchAppRoute(visitFrom.pathname);
-  const page = background?.kind === "page" && canOpenPage(user, background.page) ? background.page : requestedPage;
+  const customerRoute = requested.kind === "customer" ? requested
+    : background?.kind === "customer" && canOpenPage(user, "customers") ? background : undefined;
+  const page = customerRoute ? "customers"
+    : background?.kind === "page" && canOpenPage(user, background.page) ? background.page : requestedPage;
   const filters = readVisitFilters(visitFrom?.search ?? location.search);
   const canSchedule = hasSection(data.user, "visits", "add")
     && (["customers", "employees", "workflows"] as const).every((section) => hasSection(data.user, section))
@@ -379,6 +398,7 @@ export function App() {
               data={data}
               onNew={canSchedule}
               onVisit={onVisit}
+              open={open}
               overview={(status) =>
                 navigate("visits", { status, date: currentDay(data.user) })
               }
@@ -404,14 +424,17 @@ export function App() {
           {page === "calendar" && (
             <Calendar data={data} onVisit={onVisit} onNew={canSchedule} />
           )}
-          {page in entityPages && (
+          {customerRoute && <CustomerDetail key={customerRoute.id} id={customerRoute.id}
+            search={visitFrom?.search ?? location.search} data={data} open={open} onVisit={onVisit}
+            scheduleLocation={canSchedule ? (locationId) => setModal({ kind: "newVisit", locationId }) : undefined} />}
+          {!customerRoute && page in entityPages && (
             <Directory
               key={page}
               kind={page as keyof typeof entityPages}
               data={data}
               open={open}
-              onVisit={onVisit}
               refresh={refresh}
+              save={save}
             />
           )}
           {page === "followups" && (
@@ -435,6 +458,9 @@ export function App() {
           close={() => setModal(null)}
           save={save}
           prefill={modal.prefill}
+          initialLocationId={modal.locationId}
+          returnFrom={modal.returnFrom}
+          returnInstructions={modal.returnInstructions}
         />
       )}
       {!modal && requested.kind === "visit" && selectedVisit && canViewVisits && (
@@ -444,6 +470,12 @@ export function App() {
           data={data}
           close={closeVisit}
           save={save}
+          onRelatedVisit={onVisit}
+          scheduleReturn={canSchedule ? (visit, request) => setModal({
+            kind: "newVisit", locationId: visit.location_id, returnFrom: visit,
+            prefill: request && request.due > currentDay(data.user) ? request.due : undefined,
+            returnInstructions: request?.action,
+          }) : undefined}
           openFollowup={(request) => open("followups", {
             visit_id: selectedVisit.id, followup_action: request?.action, followup_due: request?.due,
           })}
@@ -451,32 +483,37 @@ export function App() {
       )}
       {modal?.kind === "invitation" && (
         <Modal title="Share invitation" close={() => setModal(null)}>
-          <p>
-            Share this one-time link with your team member. It expires in 7
-            days.
-          </p>
-          <input
-            className="invite-link"
-            aria-label="Invitation link"
-            readOnly
-            value={modal.link}
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <ActionButton icon={Copy} className="primary"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(modal.link);
-                setMessage("Invitation link copied.");
-              } catch {
-                setMessage("Select the link to copy it.");
-              }
-            }}
-          >
-            Copy link
-          </ActionButton>
+          <div className="form-stack">
+            <p className="muted">Share this one-time link with your team member. It expires in 7 days.</p>
+            <Field label="Invitation link" readOnly value={modal.link} onFocus={(e) => e.currentTarget.select()} />
+            <div className="form-actions">
+              <ActionButton icon={Copy} className="primary"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(modal.link);
+                    setMessage("Invitation link copied.");
+                  } catch {
+                    setMessage("Select the link to copy it.");
+                  }
+                }}
+              >
+                Copy link
+              </ActionButton>
+            </div>
+          </div>
         </Modal>
       )}
+      {modal?.kind === "locations" && <LocationForm key={modal.record?.id ?? modal.record?.customer_id} data={data}
+        record={modal.record ?? {}} close={() => setModal(null)} inlineSave={save} save={(body) => {
+          if (modal.record?.id) return save(`/locations/${modal.record.id}`, body, "PATCH");
+          return save("/locations", body, "POST", undefined, true, () => {
+            if (requested.kind === "page" && page === "customers" && activePath.current === location.pathname) {
+              void go({ pathname: customerPath(Number(body.customer_id)), search: location.search });
+            }
+          });
+        }} />}
       {modal &&
+        modal.kind !== "locations" &&
         modal.kind !== "newVisit" &&
         modal.kind !== "invitation" && (
           <EntityForm

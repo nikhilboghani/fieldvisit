@@ -89,7 +89,7 @@ Apply the technician access migration before running the updated API. In **Emplo
 ### Run a visit from scheduling to approval
 
 1. In **Employees**, invite a field employee. If you run visits yourself, select **Add myself** in the employee form to use your existing workspace sign-in.
-2. Create a customer and active site with latitude, longitude, and geofence radius. Create a visit type with default priority, instructions, and a checklist, then assign a visit from **Visits**. Each visit keeps the checklist it was scheduled with.
+2. In **Customers**, choose **Add location** and enter a name. Search in the street address field or select **Find entrance on map** and use the search box above the map. Selecting a result fills the address and moves the map to the result. Confirm or adjust the entrance before saving. Local development can search through the rate-limited Photon demo without a key. Set `GEOAPIFY_API_KEY` in the API environment for production address suggestions. Manual addresses, map picks, and shared map links are also supported. You can add a location from **Schedule a visit**. If the pin stays unset, review the technician’s first-arrival suggestion in **Visits → Needs review**.
 3. In **My visits**, the field employee opens the assignment, allows GPS, checks in, and can record when work starts. If GPS cannot verify the reading, they can record a reason for manager review. Checkout records a second location reading. Checklist answers and notes can be restored in the same browser tab if saving is interrupted.
 4. The employee selects an outcome, adds work notes, records the confirming customer’s name or a reason confirmation was unavailable, and submits. Visit types can require a photo or a captured customer signature. Successful visits require the configured mandatory checklist answers. Record actual readings, including values outside the expected range. Those values appear in the review and exception report. Outcomes other than successful completion require a reason. A technician can suggest a follow-up action and due date for the manager to confirm. Photos accept JPEG, PNG, and WebP up to 5 MB each, with up to eight photos per visit. Photo and signature access follows the visit’s permissions.
 5. In **Visits**, select **Needs review** to inspect the record and approve, reject, request a correction, or flag it for investigation. The employee sees the decision in **My visits**. A correction can be resubmitted with the existing GPS records. Approved visits are locked. For a scheduled visit that never began, select **Mark missed** after the visit window ends. Rescheduling it creates a replacement and preserves the original history.
@@ -100,7 +100,11 @@ Use **Customers > Import customers** to download a CSV template, select a branch
 
 Employee and branch codes can match records in another system. Assigned technicians can see the site’s on-site contact, arrival instructions, and operating hours, plus the branch dispatch contact. Mark a site inactive to stop new bookings and reschedules at that site. Use a work order or ticket reference on the visit to find it by that reference and include it in CSV exports.
 
+Use **Add customer**, **Add location**, **Add employee**, or **Add visit type** beside the relevant field while scheduling. The new record is selected after saving and the visit draft stays open. Staff added from scheduling or reassignment belong to the visit’s branch. Branch-scoped accounts see records from their own branch. Visit types are shared within each organization.
+
 The notification bell shows assignments, scheduling changes, submissions, and review decisions. The Visits and My visits pages fetch results in database pages. Reports export the entire filtered result, including records on later pages.
+
+Open an approved visit and select **Service report** to print or save a customer PDF with the approved checklist, allowed photos, and acknowledgement. Open a completed visit and select **Schedule return visit** to book the original site and carry over the technician’s handoff. Both visit records link to one another.
 
 Offline GPS and evidence sync, SMS and OTP flows, automated reminders, payment subscriptions, organization data retention controls, and the remaining commercial-release requirements in [the PRD](prd.md) are later work.
 
@@ -108,10 +112,10 @@ Offline GPS and evidence sync, SMS and OTP flows, automated reminders, payment s
 
 | Area | Current workflow | Remaining |
 | --- | --- | --- |
-| Company onboarding, accounts, branches | Workspace and branch setup, invitations, verified sign-in, branch-scoped access, branch dispatch contacts | Company-wide operating defaults and multiple branch assignments per employee |
+| Company onboarding, accounts, branches | First-visit setup checklist, workspace and branch setup, shareable invitations, verified sign-in, branch-scoped access, branch dispatch contacts | Emailed invitations, company working hours, and multiple branch assignments per employee |
 | Employees | Employee codes, branch, designation, contacts, invitations, access state, assigned visits and performance reports | Reporting-manager links and a dedicated employee history view |
 | Customers and locations | Customer codes and categories, multi-site history, CSV preview, GPS coordinates, operating-hours guidance, inactive sites | Spreadsheet import and enforcement of structured booking hours |
 | Visit types, scheduling, and calendar | Default priority and instructions, required or optional checks, yes/no, text and numeric readings, conditional questions, recurring visits, work order references, conflict checks | Per-question evidence, selection lists, and configurable arrival windows |
 | Field visits and evidence | GPS and exceptions, separate work start, actual readings, photos, signatures, outcome reasons and follow-up requests | Full offline execution and synchronization, OTP acknowledgement |
-| Review, exceptions, and follow-ups | Review queue, correction history, out-of-range flags, missed visit handling, technician-to-manager handoff | Automated missed-visit handling and assignment of follow-up work |
-| Reports, notifications, and platform | Category and exception filters, CSV, in-app updates, cross-workspace admin audit | Scheduled reminders, notification preferences, map view, billing and retention controls |
+| Review, exceptions, and follow-ups | Review queue, correction history, out-of-range flags, manual missed visit handling, technician-to-manager handoff, and linked return visits | Automated missed-visit handling and staff assignment for follow-up tasks outside a visit |
+| Reports, notifications, and platform | Approved service reports for print or PDF, category and exception filters, CSV, in-app updates, cross-workspace admin audit | Scheduled reminders, notification preferences, map view, billing and retention controls |
