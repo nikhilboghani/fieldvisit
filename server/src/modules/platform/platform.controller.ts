@@ -5,6 +5,9 @@ import * as platform from "./platform.service.js";
 export const organizations: RequestHandler = async (req, res) => {
   res.json(await platform.organizations(currentUser(req)));
 };
+export const metrics: RequestHandler = async (req, res) => {
+  res.json(await platform.metrics(currentUser(req)));
+};
 export const organization: RequestHandler = async (req, res) => {
   res.json(
     await platform.organization(
@@ -22,4 +25,7 @@ export const visit: RequestHandler = async (req, res) => {
 export const photo: RequestHandler = async (req, res) => {
   const result = await platform.photo(currentUser(req), int(req.params.id, "Workspace"), int(req.params.visit, "Visit"), int(req.params.photo, "Photo"));
   res.type(result.mime).send(Buffer.from(result.content));
+};
+export const subscription: RequestHandler = async (req, res) => {
+  res.json(await platform.changeSubscription(currentUser(req), int(req.params.id, "Workspace"), req.body));
 };

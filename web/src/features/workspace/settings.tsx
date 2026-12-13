@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { Building2, ChevronRight, LockKeyhole, MapPin, Pencil, Plus, Save as SaveIcon, Shield, UserRound, Workflow } from "lucide-react";
-import type { Workspace } from "@fieldvisit/contracts";
+import { Building2, ChevronRight, CreditCard, LockKeyhole, MapPin, Pencil, Plus, Save as SaveIcon, Shield, UserRound, Workflow } from "lucide-react";
+import type { BillingEvent, BillingInvoice, Workspace } from "@fieldvisit/contracts";
 import { hasField, hasSection } from "@fieldvisit/contracts/permissions";
 import { canOpenSetting, pagePaths, settingPaths, type Open, type Setting } from "../../app/navigation";
 import { ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
 import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { Badge, Empty } from "../../dashboard";
-import { Field, Form, type Save } from "../../forms";
+import { Field, Form, Pick, type Save } from "../../forms";
 import { AccountSettings, TeamAccess } from "../auth/account-settings";
 import { Permissions } from "./permissions";
 import { CompanySettings } from "./company-settings";
+import { api, errorText } from "../../lib";
 
 const sections = [
   { id: "company", label: "Company profile", icon: Building2 },
@@ -18,10 +19,82 @@ const sections = [
   { id: "policies", label: "Visit policies", icon: Workflow },
   { id: "team", label: "Team access", icon: Shield },
   { id: "permissions", label: "Roles and permissions", icon: LockKeyhole },
+  { id: "billing", label: "Billing", icon: CreditCard },
   { id: "account", label: "My account", icon: UserRound },
 ] as const;
 function matches(query: string, ...values: (string | null | undefined)[]) {
   return values.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
+}
+
+const weekdays = [
+  ["Mon", "Monday"], ["Tue", "Tuesday"], ["Wed", "Wednesday"], ["Thu", "Thursday"],
+  ["Fri", "Friday"], ["Sat", "Saturday"], ["Sun", "Sunday"],
+] as const;
+
+function WorkspaceDefaultsForm({ data, save }: { data: Workspace; save: Save }) {
+  const defaults = data.defaults;
+  const workingDays = defaults?.working_days ?? ["Mon", "Tue", "Wed", "Thu", "Fri"];
+  const notificationPreferences = defaults?.notification_preferences ?? { assignment: true, review: true, reschedule: true, reminder: true, followup: true };
+  const notificationOptions = [
+    ["assignment", "Assignment changes"], ["review", "Visit review and exceptions"], ["reschedule", "Rescheduling"],
+    ["reminder", "Visit reminders"], ["followup", "Follow-up handoffs"],
+  ] as const;
+  return <>
+    <div className="section-head">
+      <div><h2>Workspace defaults</h2><p>Set defaults for new visit types and customer sites.</p></div>
+    </div>
+    <Form button="Save workspace defaults" buttonIcon={SaveIcon} onSave={(body) => {
+      const days = weekdays.filter(([day]) => body[day] === "on").map(([day]) => day);
+      if (!days.length) throw new Error("Select at least one working day.");
+      const {
+        default_visit_duration, default_geofence_radius, working_hours_start, working_hours_end,
+        early_checkin_minutes, late_grace_minutes, approval_policy,
+      } = body;
+      return save("/organization", {
+        default_visit_duration, default_geofence_radius, working_hours_start, working_hours_end,
+        early_checkin_minutes, late_grace_minutes, approval_policy,
+        working_days: days.join(","),
+        ...Object.fromEntries(notificationOptions.map(([key]) => [`notification_${key}`, body[`notification_${key}`] === "on"])),
+      }, "PATCH", undefined, false);
+    }}>
+      <Field name="default_visit_duration" label="New visit type duration (minutes)" type="number" min={5} max={1440} placeholder="e.g. 60"
+        defaultValue={defaults?.default_visit_duration ?? 60} required />
+      <Field name="default_geofence_radius" label="New site geofence radius (metres)" type="number" min={5} max={5000} placeholder="e.g. 100"
+        defaultValue={defaults?.default_geofence_radius ?? 100} required />
+      <fieldset className="settings-working-days wide">
+        <legend>Working days</legend>
+        <p className="field-hint">Visits outside these days or hours can still be saved. Times use {data.user.timezone}.</p>
+        <div>
+          {weekdays.map(([day, label]) => <label className="check" key={day}>
+            <input type="checkbox" name={day} defaultChecked={workingDays.includes(day)} /> {label}
+          </label>)}
+        </div>
+      </fieldset>
+      <Field name="working_hours_start" label="Working hours start" type="time"
+        defaultValue={defaults?.working_hours?.start ?? "09:00"} required />
+      <Field name="working_hours_end" label="Working hours end" type="time"
+        defaultValue={defaults?.working_hours?.end ?? "18:00"} required />
+      <Field name="early_checkin_minutes" label="Early arrival allowance (minutes)" type="number" min={0} max={1440} placeholder="e.g. 30"
+        defaultValue={defaults?.early_checkin_minutes ?? 30} required
+        hint="Earlier check-ins are flagged. Technicians can continue." />
+      <Field name="late_grace_minutes" label="Late arrival grace period (minutes)" type="number" min={0} max={1440} placeholder="e.g. 15"
+        defaultValue={defaults?.late_grace_minutes ?? 15} required
+        hint="Later check-ins are flagged. Technicians can continue." />
+      <Pick name="approval_policy" label="Visit approval"
+        defaultValue={defaults?.approval_policy ?? "Manager review"}
+        options={[["Manager review", "Manager reviews all visits"], ["Automatic approval", "Automatically approve eligible visits"]]}
+        hint="Exceptions, corrections, and linked return visits still go to a manager." />
+      <fieldset className="settings-working-days wide">
+        <legend>In-app notifications</legend>
+        <p className="field-hint">Choose which operational notifications appear in the workspace inbox.</p>
+        <div>
+          {notificationOptions.map(([key, label]) => <label className="check" key={key}>
+            <input type="checkbox" name={`notification_${key}`} defaultChecked={notificationPreferences[key]} /> {label}
+          </label>)}
+        </div>
+      </fieldset>
+    </Form>
+  </>;
 }
 
 export function WorkspaceSettings({
@@ -71,6 +144,7 @@ export function WorkspaceSettings({
           {section === "policies" && <VisitPolicies data={data} open={open} save={save} />}
           {section === "team" && <TeamAccess data={data} save={save} invite={() => open("users")} />}
           {canOpenSetting(data.user, "permissions") && <div hidden={section !== "permissions"}><Permissions policies={data.accessPolicies} members={data.users} save={save} /></div>}
+          {section === "billing" && <BillingSettings data={data} save={save} />}
           {section === "account" && (
             <AccountSettings
               user={data.user}
@@ -83,6 +157,72 @@ export function WorkspaceSettings({
       </div>
     </div>
   );
+}
+
+function BillingSettings({ data, save }: { data: Workspace; save: Save }) {
+  const [events, setEvents] = useState<BillingEvent[]>([]);
+  const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
+  const [cancelReason, setCancelReason] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [cancelAt, setCancelAt] = useState(data.subscription?.cancel_at ?? null);
+  const [graceDays, setGraceDays] = useState(String(data.subscription?.billing_grace_days ?? 7));
+  const [checkoutPlan, setCheckoutPlan] = useState(data.subscription?.plan ?? "starter");
+  const [checkoutInterval, setCheckoutInterval] = useState("monthly");
+  const [hasPaidSubscription, setHasPaidSubscription] = useState<boolean>();
+  const subscription = data.subscription;
+  async function load() {
+    const result = await api<{
+      events: BillingEvent[]; invoices: BillingInvoice[];
+      subscription: { stripe_subscription_id: string | null; subscription_status: string };
+    }>("/organization/billing");
+    setEvents(result.events); setInvoices(result.invoices);
+    setHasPaidSubscription(Boolean(result.subscription.stripe_subscription_id) && result.subscription.subscription_status !== "cancelled");
+  }
+  useEffect(() => { void load().catch((reason) => setError(errorText(reason))); }, []);
+  if (!subscription) return <section className="panel"><h2>Billing</h2><p>Billing details are unavailable.</p></section>;
+  async function cancel() {
+    if (!cancelReason.trim()) { setError("Explain why you are cancelling before continuing."); return; }
+    setBusy(true); setError("");
+    try { const result = await api<{ cancel_at: string }>("/organization/billing/cancel", "POST", { reason: cancelReason }); setCancelAt(result.cancel_at); setCancelReason(""); await load(); }
+    catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
+  }
+  async function resume() {
+    setBusy(true); setError("");
+    try { await api("/organization/billing/resume", "POST"); setCancelAt(null); await load(); }
+    catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
+  }
+  async function saveGracePeriod() {
+    setBusy(true); setError("");
+    try { await save("/organization", { billing_grace_days: Number(graceDays) }, "PATCH", undefined, false); }
+    catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
+  }
+  async function checkout() {
+    setBusy(true); setError("");
+    try {
+      const result = hasPaidSubscription
+        ? await api<{ url: string }>("/organization/billing/portal", "POST")
+        : await api<{ url: string }>("/organization/billing/checkout", "POST", { plan: checkoutPlan, interval: checkoutInterval });
+      window.location.assign(result.url);
+    } catch (reason) { setError(errorText(reason)); setBusy(false); }
+  }
+  return <section className="panel settings-panel billing-panel">
+    <div className="section-head"><div><h2>Billing</h2><p>Manage the workspace subscription and keep a record of commercial changes.</p></div><Badge>{subscription.status}</Badge></div>
+    <div className="report-totals"><div><span>Plan</span><strong>{subscription.plan_label}</strong></div><div><span>Employee limit</span><strong>{subscription.limits.employees}</strong></div><div><span>Renewal</span><strong>{subscription.renews_at ? new Date(subscription.renews_at).toLocaleDateString() : "Not scheduled"}</strong></div></div>
+    {data.user.role === "owner" && hasPaidSubscription === true && <div className="form-stack">
+      <h3>Paid subscription</h3>
+      <p className="field-hint">Open Stripe to manage your plan and payment method.</p>
+      <button className="primary" type="button" disabled={busy} onClick={() => void checkout()}>Manage paid subscription</button>
+    </div>}
+    {data.user.role === "owner" && hasPaidSubscription === false && <div className="form-stack"><h3>Change plan</h3><p className="field-hint">Checkout opens securely with the configured payment provider. The new plan applies only after payment confirmation.</p><Pick label="Plan" value={checkoutPlan} options={[["starter", "Starter"], ["growth", "Growth"], ["scale", "Scale"]]} onChange={(event) => setCheckoutPlan(event.target.value as "starter" | "growth" | "scale")} /><Pick label="Billing interval" value={checkoutInterval} options={[["monthly", "Monthly"], ["annual", "Annual"]]} onChange={(event) => setCheckoutInterval(event.target.value)} /><button className="primary" type="button" disabled={busy} onClick={() => void checkout()}>Continue to secure checkout</button></div>}
+    {data.user.role === "owner" && <div className="form-stack"><Field label="Failed-payment grace period (days)" type="number" min={0} max={90} placeholder="e.g. 7" value={graceDays} onChange={(event) => setGraceDays(event.target.value)} /><button className="secondary" type="button" disabled={busy} onClick={() => void saveGracePeriod()}>Save grace period</button><p className="field-hint">Operational changes remain available during this period after a failed payment; billing and historical data stay accessible.</p></div>}
+    {cancelAt ? <div className="notice"><p>Cancellation is scheduled for {new Date(cancelAt).toLocaleDateString()}.</p><button className="secondary" type="button" disabled={busy} onClick={() => void resume()}>Keep subscription</button></div> : <div className="form-stack"><Field label="Cancellation reason" value={cancelReason} maxLength={1200} placeholder="Tell us why you are leaving." onChange={(event) => setCancelReason(event.target.value)} /><button className="secondary danger" type="button" disabled={busy} onClick={() => void cancel()}>Schedule cancellation</button></div>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <h3>Invoices</h3>
+    {!invoices.length ? <p className="muted">Invoices will appear here after the payment provider confirms one.</p> : <div className="table-scroll"><table><thead><tr><th>Issued</th><th>Amount</th><th>Status</th><th>Invoice</th></tr></thead><tbody>{invoices.map((invoice) => <tr key={invoice.id}><td>{invoice.issued_at ? new Date(invoice.issued_at).toLocaleDateString() : new Date(invoice.created_at).toLocaleDateString()}</td><td>{(invoice.amount_minor / 100).toLocaleString(undefined, { style: "currency", currency: invoice.currency })}</td><td>{invoice.status}</td><td>{invoice.pdf_url ? <a className="button secondary" href={invoice.pdf_url} target="_blank" rel="noreferrer">Download PDF</a> : invoice.hosted_url ? <a className="button secondary" href={invoice.hosted_url} target="_blank" rel="noreferrer">View invoice</a> : "—"}</td></tr>)}</tbody></table></div>}
+    <h3>Billing activity</h3>
+    {!events.length ? <p className="muted">No billing activity recorded yet.</p> : <div className="table-scroll"><table><thead><tr><th>Date</th><th>Event</th><th>Status</th><th>Reason</th></tr></thead><tbody>{events.map((event) => <tr key={event.id}><td>{new Date(event.occurred_at).toLocaleString()}</td><td>{event.kind.replaceAll("_", " ")}</td><td>{event.status}</td><td>{event.reason || "—"}</td></tr>)}</tbody></table></div>}
+  </section>;
 }
 
 function Branches({ data, open }: { data: Workspace; open: Open }) {
@@ -173,14 +313,7 @@ function VisitPolicies({ data, open, save }: { data: Workspace; open: Open; save
       </div>}
       {owner && (
         <section className="panel settings-panel" hidden={current !== "defaults"}>
-          <div className="section-head"><div><h2>Workspace defaults</h2><p>Set the values that prefill new visit types and customer sites.</p></div></div>
-          <Form key={JSON.stringify(data.defaults)} button="Save workspace defaults" buttonIcon={SaveIcon}
-            onSave={(body) => save("/organization", body, "PATCH", undefined, false)}>
-            <Field name="default_visit_duration" label="New visit type duration (minutes)" type="number" min={5} max={1440} step={1}
-              defaultValue={data.defaults?.default_visit_duration ?? 60} required />
-            <Field name="default_geofence_radius" label="New site geofence radius (metres)" type="number" min={5} max={5000} step={1}
-              defaultValue={data.defaults?.default_geofence_radius ?? 100} required />
-          </Form>
+          <WorkspaceDefaultsForm key={JSON.stringify(data.defaults)} data={data} save={save} />
         </section>
       )}
       {current === "types" && <section className="panel settings-panel">

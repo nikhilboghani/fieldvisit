@@ -1,14 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ArrowLeft, Building2, CalendarPlus, Eye, MapPin, Pencil, Plus, Upload, Users, Workflow } from "lucide-react";
-import type { Workspace } from "@fieldvisit/contracts";
+import type { EmployeeHistory, Workspace } from "@fieldvisit/contracts";
 import { hasField, hasSection } from "@fieldvisit/contracts/permissions";
 import { customerPath, pageLabels, pagePaths, type Open, type VisitLink } from "../../app/navigation";
 import { ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
 import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { Badge, Empty, VisitTable } from "../../dashboard";
 import type { Editable, Save } from "../../forms";
-import { initials } from "../../lib";
+import { api, errorText, initials } from "../../lib";
+import { Modal } from "../../forms";
 import { ImportCustomers } from "./import-customers";
 
 export const entityPages = {
@@ -45,6 +46,7 @@ export function Directory({
 }) {
   const [localQuery, setLocalQuery] = useState("");
   const [importing, setImporting] = useState(false);
+  const [historyEmployee, setHistoryEmployee] = useState<number | null>(null);
   const go = useNavigate();
   const [params, setParams] = useSearchParams();
   const customers = kind === "customers";
@@ -73,7 +75,7 @@ export function Directory({
   const canAdd = hasSection(data.user, kind, "add");
   const canEdit = hasSection(data.user, kind, "edit");
   const canImport = kind === "customers" && hasSection(data.user, "customers", "import");
-  const hasActions = kind === "customers" || canEdit;
+  const hasActions = kind === "customers" || kind === "employees" || canEdit;
   const locationCounts = new Map<number, number>();
   if (kind === "customers") {
     for (const site of data.locations) locationCounts.set(site.customer_id, (locationCounts.get(site.customer_id) ?? 0) + 1);
@@ -162,6 +164,7 @@ export function Directory({
                             <span className="cell-sub">{item.email}</span>
                           )}
                           {kind === "employees" && item.employee_code && <span className="cell-sub">{item.employee_code}</span>}
+                          {kind === "employees" && item.reporting_manager?.name && <span className="cell-sub">Reports to {item.reporting_manager.name}</span>}
                           {kind === "customers" && (item.customer_code || item.category) && (
                             <span className="cell-sub">{[item.customer_code, item.category].filter(Boolean).join(" · ")}</span>
                           )}
@@ -205,6 +208,8 @@ export function Directory({
                           <IconAction icon={MapPin} label={`Add location for ${item.name}`}
                             onClick={() => open("locations", { customer_id: item.id })} />
                         )}
+                        {kind === "employees" && <IconAction icon={Eye} label={`View history for ${item.name}`}
+                          onClick={() => setHistoryEmployee(item.id)} />}
                         {canEdit && (
                           <IconAction icon={Pencil} label={`Edit ${definition.name.toLowerCase()} ${item.name}`}
                             onClick={() => open(kind, item)} />
@@ -219,8 +224,46 @@ export function Directory({
         )}
         <Pagination {...page.controls} label={pageLabels[kind]} />
       </section>
+      {historyEmployee !== null && <EmployeeHistoryPanel id={historyEmployee} data={data} close={() => setHistoryEmployee(null)} />}
     </>
   );
+}
+
+function EmployeeHistoryPanel({ id, data, close }: { id: number; data: Workspace; close: () => void }) {
+  const [history, setHistory] = useState<EmployeeHistory>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api<EmployeeHistory>(`/employees/${id}/history`).then((result) => {
+      if (active) setHistory(result);
+    }, (reason) => {
+      if (active) setError(errorText(reason));
+    });
+    return () => { active = false; };
+  }, [id]);
+  return <Modal title={history ? `${history.employee.name} · History` : "Employee history"} close={close} width="wide">
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {!history && !error && <p role="status">Loading employee history…</p>}
+    {history && <>
+      <p className="muted">{history.employee.designation || "Field employee"}{history.employee.reporting_manager?.name ? ` · Reports to ${history.employee.reporting_manager.name}` : ""}</p>
+      <div className="report-totals">
+        {[
+          ["Assigned", history.metrics.total], ["Completed", history.metrics.completed],
+          ["Missed", history.metrics.missed], ["Exceptions", history.metrics.exceptions],
+          ["Completion rate", history.metrics.completion_rate + "%"],
+        ].map(([label, value]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong></div>)}
+      </div>
+      {!history.visits.length ? <Empty text="No visit history for this employee." /> : <div className="table-scroll">
+        <table aria-label="Employee visit history"><thead><tr><th>Scheduled</th><th>Customer / location</th><th>Visit type</th><th>Branch</th><th>Status</th><th>Review</th></tr></thead>
+          <tbody>{history.visits.map((visit) => <tr key={visit.id}>
+            <td>{new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: data.user.timezone }).format(new Date(visit.scheduled_at))}</td>
+            <td>{visit.customer}<span className="cell-sub">{visit.location}</span></td>
+            <td>{visit.workflow}</td><td>{visit.branch}</td><td><Badge>{visit.status}</Badge></td><td>{visit.review || "—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+    </>}
+  </Modal>;
 }
 
 export function CustomerDetail({ id, search, data, open, onVisit, scheduleLocation }: {

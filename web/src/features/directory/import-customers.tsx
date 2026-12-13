@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Eye, Upload } from "lucide-react";
 import { ActionButton } from "../../components/layout";
-import type { Workspace, CustomerImportPreview } from "@fieldvisit/contracts";
+import type { Workspace, CustomerImportPreview, CustomerImportRecord } from "@fieldvisit/contracts";
 import { Pagination, useLocalPage } from "../../components/pagination";
 import { canAddBranch, DirectoryShortcutForm, Field, Form, Modal, Pick, type Save } from "../../forms";
 import { api, availableBranches, errorText } from "../../lib";
@@ -27,10 +27,13 @@ export function ImportCustomers({ data, close, refresh, save }: {
   const [addingBranch, setAddingBranch] = useState(false);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<CustomerImportPreview>();
+  const [history, setHistory] = useState<CustomerImportRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const page = useLocalPage(preview?.rows ?? [], `${file?.name}:${branch}`);
   const canImport = preview && !preview.imported && preview.rows.every((row) => row.errors.length === 0);
+
+  useEffect(() => { void api<CustomerImportRecord[]>("/customers/imports").then(setHistory).catch(() => {}); }, []);
 
   async function run(confirm: boolean) {
     if (!file || !file.name.toLowerCase().endsWith(".csv") || !file.size || file.size > 48_000)
@@ -38,6 +41,7 @@ export function ImportCustomers({ data, close, refresh, save }: {
     setError("");
     const result = await api<CustomerImportPreview>("/customers/import", "POST", { branch_id: branch, csv: await file.text(), confirm });
     setPreview(result);
+    if (result.import_id) setHistory((items) => [{ id: result.import_id!, branch_id: Number(branch), branch: branches.find((row) => String(row.id) === branch)?.name ?? "", status: result.status ?? (result.imported ? "Completed" : "Preview"), imported: result.imported, failed: result.rows.filter((row) => row.errors.length).length, created_at: new Date().toISOString() }, ...items.filter((item) => item.id !== result.import_id)]);
     if (result.imported) await refresh();
   }
   async function confirm() {
@@ -53,6 +57,7 @@ export function ImportCustomers({ data, close, refresh, save }: {
         <p>Import up to 100 customers into one branch. Include a site name and address to create a visit location.</p>
         <ActionButton icon={Download} className="link-button" onClick={downloadTemplate}>Download CSV template</ActionButton>
       </div>
+      {history.length > 0 && <section className="panel compact-panel"><h3>Recent import history</h3><div className="table-scroll"><table><thead><tr><th>Created</th><th>Branch</th><th>Status</th><th>Rows</th></tr></thead><tbody>{history.map((item) => <tr key={item.id}><td>{new Date(item.created_at).toLocaleString()}</td><td>{item.branch}</td><td>{item.status}</td><td>{item.imported} imported{item.failed ? ` · ${item.failed} failed` : ""}</td></tr>)}</tbody></table></div></section>}
       <Form grid={false} button="Preview CSV" buttonIcon={Eye} onSave={async () => {
         setBusy(true);
         try { await run(false); } finally { setBusy(false); }

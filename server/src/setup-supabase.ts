@@ -2,57 +2,8 @@ import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { Client } from "pg";
 import { config } from "./config.js";
+import { migrations } from "./database-migrations.js";
 
-const migrations = [
-  [
-    "202611290001_fieldvisit.sql",
-    "select to_regclass('fieldvisit.organizations') is not null as applied",
-  ],
-  [
-    "202611290002_account_access.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='users' and column_name='disabled_at') as applied",
-  ],
-  [
-    "202611290003_platform_admin.sql",
-    "select to_regclass('fieldvisit.platform_admins') is not null as applied",
-  ],
-  [
-    "202611300001_technician_access.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='users' and column_name='employee_id') as applied",
-  ],
-  [
-    "202611300002_visit_execution.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='visits' and column_name='execution') as applied",
-  ],
-  [
-    "202611300003_visit_photos.sql",
-    "select to_regclass('fieldvisit.visit_photos') is not null as applied",
-  ],
-  [
-    "202611300004_visit_notifications.sql",
-    "select to_regclass('fieldvisit.visit_notifications') is not null as applied",
-  ],
-  [
-    "202611300005_directory_details.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='locations' and column_name='arrival_instructions') as applied",
-  ],
-  [
-    "202611300006_structured_checklists.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='visits' and column_name='checklist_items') as applied",
-  ],
-  [
-    "202611300007_customer_site_profile.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='customers' and column_name='customer_code') as applied",
-  ],
-  [
-    "202611300008_branch_dispatch.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='branches' and column_name='dispatch_phone') as applied",
-  ],
-  [
-    "202612010001_workspace_settings.sql",
-    "select exists(select from information_schema.columns where table_schema='fieldvisit' and table_name='organizations' and column_name='role_permissions') as applied",
-  ],
-] as const;
 
 function verifyProjectConnection(
   project: string,

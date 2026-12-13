@@ -14,6 +14,7 @@ export async function team(db: Database, user: User): Promise<TeamAccount[]> {
       branch_id: true,
       employee_id: true,
       employee: { select: { branch_id: true } },
+      invitation_events: { orderBy: { at: "desc" }, take: 1, select: { action: true, at: true, status: true } },
       subject: true,
       disabled_at: true,
       invitation_expires: true,
@@ -21,7 +22,7 @@ export async function team(db: Database, user: User): Promise<TeamAccount[]> {
   });
   const now = Date.now();
   return members.map(
-    ({ subject, disabled_at, invitation_expires, role, employee, ...member }) => ({
+    ({ subject, disabled_at, invitation_expires, role, employee, invitation_events, ...member }) => ({
       ...member,
       branch_id: employee?.branch_id ?? member.branch_id,
       role: role as User["role"],
@@ -35,9 +36,27 @@ export async function team(db: Database, user: User): Promise<TeamAccount[]> {
           : invitation_expires && invitation_expires.getTime() <= now
             ? "Expired"
             : "Invited",
+      invitation_last_action: (invitation_events[0]?.action as TeamAccount["invitation_last_action"]) ?? null,
+      invitation_last_status: (invitation_events[0]?.status as TeamAccount["invitation_last_status"]) ?? null,
+      invitation_last_at: invitation_events[0]?.at.toISOString() ?? null,
     }),
   );
 }
+
+export const recordInvitationEvent = (
+  db: Database,
+  org_id: number,
+  member_id: number,
+  action: "Created" | "Resent" | "Cancelled" | "Accepted",
+  actor: string,
+  details = "",
+) => db.invitationEvent.create({
+  data: {
+    org_id, member_id, action, actor, details,
+    status: action === "Cancelled" ? "Cancelled" : action === "Accepted" ? "Accepted" : "Generated",
+  },
+  select: { id: true },
+});
 export async function followups(db: Database, user: User): Promise<Followup[]> {
   const rows = await db.followup.findMany({
     where: {
@@ -47,6 +66,7 @@ export async function followups(db: Database, user: User): Promise<Followup[]> {
     },
     orderBy: [{ due: "asc" }, { id: "asc" }],
     include: {
+      returnVisit: { select: { status: true, employee: { select: { name: true } } } },
       visit: {
         select: {
           location: {
@@ -56,11 +76,13 @@ export async function followups(db: Database, user: User): Promise<Followup[]> {
       },
     },
   });
-  return rows.map(({ visit, due, ...row }) => ({
+  return rows.map(({ visit, returnVisit, due, ...row }) => ({
     ...row,
     due: due.toISOString().slice(0, 10),
     location: visit.location.name,
     customer: visit.location.customer.name,
+    ...(returnVisit && { return_visit_status: returnVisit.status as Followup["return_visit_status"],
+      return_visit_employee: returnVisit.employee.name }),
   }));
 }
 const invitationFields = (hash: string) => ({
@@ -146,9 +168,9 @@ export const addFollowup = (
   });
 export async function findFollowup(db: Database, user: User, id: number) {
   const [row] = await db.$queryRaw<
-    { visit_id: number; action: string; status: string }[]
+    { visit_id: number; return_visit_id: number | null; action: string; status: string }[]
   >`
-    select visit_id,action,status from fieldvisit.followups where org_id=${user.org_id} and id=${id} for update
+    select visit_id,return_visit_id,action,status from fieldvisit.followups where org_id=${user.org_id} and id=${id} for update
   `;
   return row;
 }

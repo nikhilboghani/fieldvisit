@@ -18,6 +18,109 @@ export interface CompanyProfile {
 export interface WorkspaceDefaults {
   default_visit_duration: number;
   default_geofence_radius: number;
+  working_days: string[];
+  working_hours: { start: string; end: string };
+  early_checkin_minutes: number;
+  late_grace_minutes: number;
+  approval_policy: "Automatic approval" | "Manager review";
+  evidence_retention_days: number;
+  notification_preferences: { assignment: boolean; review: boolean; reschedule: boolean; reminder: boolean; followup: boolean };
+}
+export interface WorkspaceSubscription {
+  plan: "starter" | "growth" | "scale";
+  plan_label: string;
+  status: "trialing" | "active" | "past_due" | "suspended" | "cancelled";
+  trial_ends_at: string | null;
+  renews_at: string | null;
+  cancel_at: string | null;
+  billing_grace_days: number;
+  past_due_at: string | null;
+  limits: { label: string; employees: number; branches: number; visitsPerMonth: number };
+}
+export interface BillingEvent {
+  id: number;
+  kind: string;
+  status: "Recorded" | "Pending" | "Failed";
+  amount_minor: number | null;
+  currency: string;
+  reason: string;
+  occurred_at: string;
+}
+export interface BillingInvoice {
+  id: number;
+  status: string;
+  amount_minor: number;
+  currency: string;
+  hosted_url: string;
+  pdf_url: string;
+  issued_at: string | null;
+  due_at: string | null;
+  paid_at: string | null;
+  created_at: string;
+}
+export interface PlatformMetrics {
+  organizations: { total: number; active: number; trialing: number; past_due: number; cancelled: number };
+  active_employees: number;
+  daily_active_employees: number;
+  visits_last_30_days: number;
+  completion_rate: number;
+  missed_visits: number;
+  exceptions: number;
+  mrr_minor: number;
+  payment_failures_30_days: number;
+}
+export interface ReportSchedule {
+  id: number;
+  frequency: "daily" | "weekly";
+  report_kind: "visits" | "performance" | "exceptions";
+  next_run: string;
+  active: boolean;
+}
+export interface ReportExport {
+  id: number;
+  schedule_id: number | null;
+  status: "Pending" | "Completed" | "Failed";
+  error: string;
+  created_at: string;
+  completed_at: string | null;
+}
+export interface DataRequest {
+  id: number;
+  kind: "export" | "deletion";
+  status: "Pending" | "Scheduled" | "Cancelled" | "Completed";
+  reason: string;
+  requested_by: string;
+  requested_at: string;
+  resolved_at: string | null;
+  execute_after?: string | null;
+}
+export interface EvidencePreservationHold {
+  id: number;
+  visit_id: number;
+  customer: string;
+  location: string;
+  scheduled_at: string;
+  visit_status: VisitStatus;
+  reason: string;
+  status: "Active" | "Released";
+  placed_by: string;
+  placed_at: string;
+  released_by: string | null;
+  released_at: string | null;
+}
+export interface VisitRescheduleRequest {
+  id: number;
+  visit_id: number;
+  customer: string;
+  location: string;
+  employee: string;
+  current_scheduled_at: string;
+  proposed_scheduled_at: string;
+  reason: string;
+  status: "Pending" | "Suggested" | "Approved" | "Rejected" | "Cancelled";
+  requested_by: string;
+  requested_at: string;
+  review_reason: string;
 }
 export interface PageResult<T> {
   items: T[];
@@ -68,6 +171,9 @@ export interface Employee {
   phone: string;
   designation: string;
   employee_code: string | null;
+  reporting_manager_id: number | null;
+  reporting_manager?: { id: number; name: string; role: Role; branch_id: number | null } | null;
+  authorized_branch_ids?: number[];
   status: "Active" | "Inactive";
 }
 export interface Customer {
@@ -84,7 +190,18 @@ export interface Customer {
 }
 export interface CustomerImportPreview {
   imported: number;
+  import_id?: number;
+  status?: "Preview" | "Completed" | "Failed";
   rows: { line: number; name: string; location: string; errors: string[] }[];
+}
+export interface CustomerImportRecord {
+  id: number;
+  branch_id: number;
+  branch: string;
+  status: "Preview" | "Completed" | "Failed";
+  imported: number;
+  failed: number;
+  created_at: string;
 }
 export interface SiteArrival {
   site_contact_name: string;
@@ -116,7 +233,7 @@ export interface Workflow {
   requires_photo: boolean;
   requires_signature: boolean;
 }
-export type ChecklistKind = "check" | "yes_no" | "text" | "number";
+export type ChecklistKind = "check" | "yes_no" | "text" | "number" | "select" | "multi_select" | "date";
 export interface ChecklistItem {
   label: string;
   kind: ChecklistKind;
@@ -124,15 +241,23 @@ export interface ChecklistItem {
   unit?: string;
   min?: number;
   max?: number;
-  when?: { item: number; answer: boolean };
+  options?: string[];
+  evidence?: "photo" | "attachment";
+  when?: { item: number; answer: boolean | string };
 }
-export type ChecklistAnswers = Record<string, string | number | boolean>;
+export type ChecklistAnswers = Record<string, string | string[] | number | boolean>;
 export interface FollowupRequest {
   action: string;
   due: string;
 }
 export type VisitStatus =
   "Scheduled" | "In progress" | "Completed" | "Missed" | "Cancelled";
+export interface VisitRescheduleSummary {
+  id: number;
+  status: "Pending" | "Suggested";
+  proposed_scheduled_at: string;
+  reason: string;
+}
 export interface VisitRecord {
   id: number;
   org_id: number;
@@ -156,6 +281,9 @@ export interface VisitRecord {
   verification: string;
   review: string;
   version: number;
+  additional_employees?: { id: number; name: string }[];
+  assignment_attention?: "Employee inactive";
+  reschedule_request?: VisitRescheduleSummary;
 }
 export interface Visit extends VisitRecord {
   location: string;
@@ -170,27 +298,63 @@ export interface Visit extends VisitRecord {
 export type VisitReportRow = Pick<Visit,
   "id" | "customer_id" | "customer" | "location" | "address" | "employee_id" | "employee" | "scheduled_at"
   | "workflow" | "status" | "outcome" | "verification" | "review" | "work_order_reference" | "checklist_exception"
-> & { customer_category: string };
+> & { customer_category: string; latitude: number | null; longitude: number | null };
+export interface ReportSchedule {
+  id: number;
+  frequency: "daily" | "weekly";
+  report_kind: "visits" | "performance" | "exceptions";
+  next_run: string;
+  active: boolean;
+}
+export interface ReportExport {
+  id: number;
+  schedule_id: number | null;
+  status: "Pending" | "Completed" | "Failed";
+  error: string;
+  created_at: string;
+  completed_at: string | null;
+}
+export interface EmployeeHistory {
+  employee: Employee;
+  metrics: {
+    total: number;
+    completed: number;
+    missed: number;
+    cancelled: number;
+    scheduled: number;
+    in_progress: number;
+    exceptions: number;
+    approved: number;
+    pending_review: number;
+    completion_rate: number;
+  };
+  visits: (VisitReportRow & { branch: string })[];
+}
 export type Assignment = Pick<
   Visit,
   | "id" | "scheduled_at" | "duration" | "priority" | "status"
   | "customer" | "location" | "address" | "site" | "workflow" | "instructions" | "checklist" | "checklist_items" | "work_order_reference"
   | "version" | "outcome" | "verification" | "review" | "requires_photo" | "requires_signature"
+  | "additional_employees"
+  | "reschedule_request"
 > & { execution: VisitExecution; photos: VisitPhoto[]; dispatch: DispatchContact; site_pin_needed?: boolean };
 export interface VisitPhoto {
   id: number;
-  source: "camera" | "gallery" | "signature";
+  source: "camera" | "gallery" | "signature" | "attachment";
   created_at: string;
+  captured_at?: string;
+  sha256: string;
 }
 export interface LocationReading {
   recorded_at: string;
   captured_at?: string;
+  arrival_timing?: "Early arrival" | "Late arrival";
   latitude?: number;
   longitude?: number;
   accuracy?: number;
   distance?: number;
   radius: number;
-  result: "Verified" | "Outside geofence" | "Inaccurate GPS" | "Location unavailable" | "Site coordinates missing";
+  result: "Verified" | "Captured offline" | "Outside geofence" | "Inaccurate GPS" | "Location unavailable" | "Site coordinates missing";
   reason?: string;
 }
 export interface VisitExecution {
@@ -204,9 +368,16 @@ export interface VisitExecution {
   followup_request?: FollowupRequest | null;
   notes?: string;
   acknowledgement?: CustomerAcknowledgement;
+  otp?: CustomerOtp;
   submitted_at?: string;
   review_note?: string;
   submissions?: VisitSubmission[];
+}
+export interface CustomerOtp {
+  status: "Pending" | "Verified" | "Expired" | "Locked";
+  expires_at: string;
+  attempts: number;
+  verified_at?: string;
 }
 export interface VisitSubmission {
   completed_items: number[];
@@ -220,7 +391,7 @@ export interface VisitSubmission {
   photo_ids?: number[];
   request_id?: string;
 }
-export type CustomerAcknowledgement = { name: string; signature_id?: number } | { reason: string };
+export type CustomerAcknowledgement = { name: string; signature_id?: number; method?: "manual" | "otp"; otp_verified_at?: string } | { reason: string };
 export interface VisitDetails {
   activity: Activity[];
   execution: VisitExecution;
@@ -240,6 +411,9 @@ export interface Followup {
   id: number;
   org_id: number;
   visit_id: number;
+  return_visit_id: number | null;
+  return_visit_status?: VisitStatus;
+  return_visit_employee?: string;
   action: string;
   due: string;
   status: string;
@@ -256,6 +430,9 @@ export interface TeamAccount {
   pending: boolean;
   status: "Active" | "Invited" | "Expired" | "Cancelled" | "Disabled";
   status: "Active" | "Invited" | "Expired" | "Cancelled" | "Disabled";
+  invitation_last_action: "Created" | "Resent" | "Cancelled" | "Accepted" | null;
+  invitation_last_status: "Generated" | "Cancelled" | "Accepted" | null;
+  invitation_last_at: string | null;
 }
 export interface DirectoryRows {
   branches: Branch;
@@ -273,8 +450,12 @@ export interface Workspace extends DirectoryData {
   users: TeamAccount[];
   companyProfile?: CompanyProfile;
   defaults?: WorkspaceDefaults;
+  subscription?: WorkspaceSubscription;
   siteAddressSearch?: boolean;
   accessPolicies?: Record<ConfigurableRole, PermissionPolicy>;
+  dataRequests?: DataRequest[];
+  preservationHolds?: EvidencePreservationHold[];
+  rescheduleRequests?: VisitRescheduleRequest[];
 }
 
 export interface PlatformOrganization {
@@ -282,6 +463,10 @@ export interface PlatformOrganization {
   name: string;
   timezone: string;
   active_accounts: number;
+  subscription_plan: "starter" | "growth" | "scale";
+  subscription_status: "trialing" | "active" | "past_due" | "suspended" | "cancelled";
+  trial_ends_at: string | null;
+  subscription_renews_at: string | null;
 }
 export interface PlatformDetails {
   workspace: PlatformOrganization;

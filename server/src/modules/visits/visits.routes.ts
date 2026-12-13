@@ -1,19 +1,31 @@
 import { Router } from "express";
 import * as visits from "./visits.controller.js";
-import { fieldPhoto, photoBody, removePhoto, uploadPhoto, workspacePhoto } from "./photos.js";
+import { attachmentBody, fieldPhoto, photoBody, removePhoto, uploadAttachment, uploadPhoto, workspacePhoto } from "./photos.js";
 
 export const visitRoutes = Router();
 export const assignmentRoutes = Router();
 assignmentRoutes.get("/assignments", visits.assignments);
 assignmentRoutes.patch("/assignments/:id", visits.execute);
+assignmentRoutes.post("/assignments/:id/reschedule-requests", visits.requestReschedule);
+assignmentRoutes.patch("/assignments/:id/reschedule-requests/:request", visits.respondToSuggestion);
 assignmentRoutes.post("/assignments/:id/photos", photoBody, uploadPhoto);
+assignmentRoutes.post("/assignments/:id/attachments", attachmentBody, uploadAttachment);
 assignmentRoutes.get("/assignments/:id/photos/:photo", fieldPhoto);
+assignmentRoutes.get("/assignments/:id/attachments/:attachment", fieldPhoto);
 assignmentRoutes.delete("/assignments/:id/photos/:photo", removePhoto);
 
 visitRoutes.get("/visits/:id", visits.detail);
 visitRoutes.get("/visits/:id/photos/:photo", workspacePhoto);
+visitRoutes.get("/visits/:id/attachments/:attachment", workspacePhoto);
 visitRoutes.get("/visits", visits.list);
 visitRoutes.get("/reports/visits", visits.report);
+visitRoutes.get("/reports/exports", visits.reportExports);
+visitRoutes.post("/reports/exports/schedules", visits.createReportSchedule);
+visitRoutes.patch("/reports/exports/schedules/:id/cancel", visits.cancelReportSchedule);
+visitRoutes.get("/reports/exports/:id/download", visits.downloadReportExport);
 visitRoutes.post("/visits", visits.schedule);
+visitRoutes.post("/visits/bulk-assign", visits.bulkReassign);
 visitRoutes.patch("/visits/:id", visits.change);
 visitRoutes.patch("/visits/:id/site-pin", visits.decideSitePin);
+visitRoutes.get("/reschedule-requests", visits.rescheduleRequests);
+visitRoutes.patch("/reschedule-requests/:id", visits.decideReschedule);

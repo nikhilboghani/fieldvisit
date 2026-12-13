@@ -1,4 +1,5 @@
 import React, {
+  Children,
   cloneElement,
   createContext,
   isValidElement,
@@ -12,7 +13,8 @@ import React, {
   type ReactNode,
   type SelectHTMLAttributes,
 } from "react";
-import { Building2, CalendarClock, CalendarDays, CalendarPlus, CircleAlert, CircleX, ClipboardCheck, Clock3, LoaderCircle, MapPin, Pencil, Plus, Save as SaveIcon, Undo2, UserRoundCog, X, type LucideIcon } from "lucide-react";
+import * as z from "zod/mini";
+import { Asterisk, Building2, CalendarClock, CalendarDays, CalendarPlus, CircleAlert, CircleX, ClipboardCheck, Clock3, LoaderCircle, MapPin, Pencil, Plus, Save as SaveIcon, Undo2, UserRoundCog, X, type LucideIcon } from "lucide-react";
 import { ActionButton } from "./components/layout";
 import { SearchableSelect } from "./components/searchable-select";
 import { phoneHint, phoneInput, phoneProblem } from "@fieldvisit/contracts/phone";
@@ -34,10 +36,26 @@ import { SiteDetails } from "./features/visits/site-details";
 import { ChecklistEditor } from "./features/visits/checklist-editor";
 import { SitePinPicker, SitePinReview, type SitePinDraft } from "./features/visits/site-pin-controls";
 import { SiteAddress, type AddressMatch } from "./features/visits/site-address";
+import { ScheduleWarnings } from "./features/visits/schedule-warnings";
 
 type Close = () => void;
 type FormValues = Record<string, string>;
-const fieldErrors = createContext<Record<string, string>>({});
+type FormContext = { errors: Record<string, string>; requiredFields: ReadonlySet<string> };
+const fieldErrors = createContext<FormContext>({ errors: {}, requiredFields: new Set() });
+
+function requiredFieldNames(children: ReactNode) {
+  const names = new Set<string>();
+  function visit(node: ReactNode) {
+    Children.forEach(node, (child) => {
+      if (!isValidElement(child)) return;
+      const props = child.props as { name?: unknown; required?: unknown; disabled?: unknown; children?: ReactNode };
+      if (typeof props.name === "string" && props.required === true && props.disabled !== true) names.add(props.name);
+      visit(props.children);
+    });
+  }
+  visit(children);
+  return [...names];
+}
 export type EntityFormKind = EntityKind | "users" | "followups";
 export type Editable = Partial<
   DirectoryRows["branches"] &
@@ -118,7 +136,7 @@ export function Field({
   action?: ReactNode;
   externalLabel?: boolean;
 }) {
-  const errors = useContext(fieldErrors);
+  const form = useContext(fieldErrors);
   const labelId = useId();
   const errorId = useId();
   const hintId = useId();
@@ -126,7 +144,8 @@ export function Field({
   const field = isValidElement<InputHTMLAttributes<HTMLInputElement>>(children) ? children : null;
   const control = field?.props ?? props;
   const name = props.name || field?.props.name;
-  const error = inlineError ?? (name ? errors[name] : undefined);
+  const required = Boolean(name && form.requiredFields.has(name));
+  const error = inlineError ?? (name ? form.errors[name] : undefined);
   const describedBy = [control["aria-describedby"], hint && hintId, error && errorId].filter(Boolean).join(" ");
   const aria = {
     ...(!control["aria-label"] && !control["aria-labelledby"] && { "aria-labelledby": labelId }),
@@ -140,12 +159,13 @@ export function Field({
       {hint && <span className="field-hint" id={hintId}>{hint}</span>}
       {error && <span className="field-error" id={errorId} role="alert">{error}</span>}
   </>;
+  const labelContent = <><span>{label}</span>{required && <Asterisk className="required-marker" size={12} strokeWidth={3} aria-hidden="true" />}</>;
   return action || externalLabel ? <div className={fieldClass}>
-    <label htmlFor={id} id={labelId}><span>{label}</span></label>
+    <label htmlFor={id} id={labelId}>{labelContent}</label>
     {action ? <div className="form-field-control">{input}{action}</div> : input}
     {feedback}
   </div> : <label className={fieldClass}>
-    <span id={labelId}>{label}</span>
+    <span id={labelId}>{labelContent}</span>
     {input}
     {feedback}
   </label>;
@@ -236,6 +256,8 @@ export function Form({
   close,
   button = "Save changes",
   buttonIcon,
+  buttonClassName,
+  submitDisabled = false,
   grid = true,
   actionBar,
   onInvalidField,
@@ -245,6 +267,8 @@ export function Form({
   close?: Close;
   button?: string;
   buttonIcon?: LucideIcon;
+  buttonClassName?: string;
+  submitDisabled?: boolean;
   grid?: boolean;
   actionBar?: { status: string; dirty: boolean; discard: () => void };
   onInvalidField?: (name: string) => void;
@@ -252,6 +276,10 @@ export function Form({
   const [error, setError] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const schema = z.object(Object.fromEntries(
+    requiredFieldNames(children).map((name) => [name, z.string().check(z.trim(), z.minLength(1, "Enter a value for this field."))]),
+  ));
+  const requiredFields = new Set(Object.keys(schema.shape));
   const SubmitIcon = buttonIcon && (busy ? LoaderCircle : buttonIcon);
   function focusField(input?: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
     if (!input) return;
@@ -270,11 +298,20 @@ export function Form({
       element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement,
     );
     const invalid: Record<string, string> = {};
+    const formData = new FormData(form);
+    const body = Object.fromEntries(
+      Array.from(formData, ([key, value]) => [key, String(value)]),
+    );
     for (const input of inputs) {
       if (!input.name || !input.willValidate) continue;
       if (!input.validity.valid) invalid[input.name] = input.validationMessage;
-      else if (input.required && input.type !== "password" && !input.value.trim())
-        invalid[input.name] = "Enter a value for this field.";
+    }
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        const name = issue.path[0];
+        if (typeof name === "string" && !invalid[name]) invalid[name] = issue.message;
+      }
     }
     setError("");
     setErrors(invalid);
@@ -284,12 +321,6 @@ export function Form({
     }
     setBusy(true);
     try {
-      const body = Object.fromEntries(
-        Array.from(new FormData(form), ([key, value]) => [
-          key,
-          String(value),
-        ]),
-      );
       await onSave(body);
     } catch (err) {
       const reported = err instanceof ApiError ? err.fields : undefined;
@@ -310,7 +341,7 @@ export function Form({
           ? control.name : "";
         if (name && Object.hasOwn(errors, name)) setErrors(({ [name]: _changed, ...rest }) => rest);
       }}>
-      <fieldErrors.Provider value={errors}>{children}</fieldErrors.Provider>
+      <fieldErrors.Provider value={{ errors, requiredFields }}>{children}</fieldErrors.Provider>
       {error && (
         <p className="form-error wide" role="alert">
           {error}
@@ -332,7 +363,7 @@ export function Form({
             Cancel
           </button>
         )}
-        <button className="primary" type="submit" disabled={busy || actionBar?.dirty === false} aria-busy={busy || undefined}>
+        <button className={["primary", buttonClassName].filter(Boolean).join(" ")} type="submit" disabled={busy || submitDisabled || actionBar?.dirty === false} aria-busy={busy || undefined}>
           {SubmitIcon && <SubmitIcon size={16} aria-hidden="true" className={busy ? "action-spinner" : undefined} />}
           {busy ? "Saving…" : button}
         </button>
@@ -393,6 +424,9 @@ export function EntityForm({
   const addingEmployee = kind === "employees" && !edit;
   const technician = kind === "users" && role === "technician";
   const branchOptions = availableBranches(data);
+  const reportingManagers = data.users
+    .filter((account) => (account.role === "owner" || account.role === "manager") && account.status === "Active")
+    .map((account) => [account.id, `${account.name} (${account.role === "owner" ? "Owner" : "Manager"})`] as [number, string]);
   const [branchId, setBranchId] = useState(String(shortcut?.fixedBranch ?? record.branch_id ?? branchOptions[0]?.id ?? ""));
   const canCreateVisit = hasSection(data.user, "visits", "add") &&
     (["customers", "employees", "workflows"] as const).every((section) => hasSection(data.user, section));
@@ -415,6 +449,11 @@ export function EntityForm({
               ...(kind === "workflows" && { requires_photo: body.requires_photo === "on" }),
               ...(kind === "workflows" && { requires_signature: body.requires_signature === "on" }),
               ...(kind === "workflows" && (!edit || checklistChanged) && { checklist_items: checklistItems }),
+              ...(kind === "employees" && data.user.role === "owner" && {
+                authorized_branch_ids: data.branches
+                  .filter((branch) => body[`authorized_branch_${branch.id}`] === "on")
+                  .map((branch) => branch.id),
+              }),
               ...(kind === "followups" && body.action === record.followup_action && body.due === record.followup_due &&
                 Number(body.visit_id) === record.visit_id && { from_request: true }),
             },
@@ -485,6 +524,19 @@ export function EntityForm({
             required
           />
         )}
+        {kind === "employees" && data.user.role === "owner" && (
+          <fieldset className="settings-working-days wide">
+            <legend>Authorized branches</legend>
+            <p className="field-hint">The employee keeps the selected primary branch for history, and may receive visits from any checked branch.</p>
+            <div>
+              {data.branches.map((branch) => <label className="check" key={branch.id}>
+                <input type="checkbox" name={`authorized_branch_${branch.id}`}
+                  defaultChecked={(record.authorized_branch_ids ?? [Number(branchId)]).includes(branch.id)} />
+                {branch.name}
+              </label>)}
+            </div>
+          </fieldset>
+        )}
         {kind === "customers" && (
           <>
             <Field label="Customer code (optional)" name="customer_code" placeholder="e.g. CUST-104" maxLength={30}
@@ -512,6 +564,13 @@ export function EntityForm({
           <Field label="Employee code (optional)" name="employee_code" placeholder="e.g. TECH-014" maxLength={30}
             pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_\-]{0,29}`} title="Letters, numbers, hyphens, or underscores"
             defaultValue={record.employee_code ?? ""} />
+          {data.user.role === "owner" && reportingManagers.length > 0 && <Pick
+            label="Reporting manager (optional)"
+            name="reporting_manager_id"
+            options={reportingManagers}
+            first="No reporting manager"
+            defaultValue={record.reporting_manager_id ? String(record.reporting_manager_id) : ""}
+          />}
           </>
         )}
         {!technician && (kind === "users" || (kind === "employees" && showField("employeeEmail")) || (kind === "customers" && showField("customerEmail"))) && (
@@ -740,6 +799,7 @@ export function VisitForm({
   single = false,
   returnFrom,
   returnInstructions,
+  followupId,
 }: {
   data: Workspace;
   close: Close;
@@ -750,12 +810,16 @@ export function VisitForm({
   single?: boolean;
   returnFrom?: Visit;
   returnInstructions?: string;
+  followupId?: number;
 }) {
   const initialLocation = data.locations.find((item) => item.id === initialLocationId);
   const [customerId, setCustomer] = useState(String(initialLocation?.customer_id ?? ""));
   const initialWorkflow = returnFrom && data.workflows.find((item) => item.id === returnFrom.workflow_id);
   const [workflowId, setWorkflow] = useState(String(initialWorkflow?.id ?? ""));
   const [repeat, setRepeat] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState(() => prefill ? prefill + "T09:00" : localValue(Date.now() + 3_600_000, data.user));
+  const [occurrences, setOccurrences] = useState("4");
+  const [interval, setIntervalDays] = useState("7");
   const [duration, setDuration] = useState<number | string>(initialWorkflow?.duration ?? data.defaults?.default_visit_duration ?? 60);
   const [priority, setPriority] = useState(initialWorkflow?.default_priority ?? "Normal");
   const [instructions, setInstructions] = useState(returnInstructions ?? initialWorkflow?.default_instructions ?? "");
@@ -763,7 +827,9 @@ export function VisitForm({
   const [locationId, setLocation] = useState(String(initialLocation?.id ?? ""));
   const [nested, setNested] = useState<DirectoryShortcut>();
   const [employeeId, setEmployee] = useState(String(data.employees.find((item) =>
-    item.id === returnFrom?.employee_id && item.status === "Active" && item.branch_id === customer?.branch_id)?.id ?? ""));
+    item.id === returnFrom?.employee_id && item.status === "Active" &&
+    (item.authorized_branch_ids ?? [item.branch_id]).includes(customer?.branch_id ?? -1))?.id ?? ""));
+  const [additionalEmployeeIds, setAdditionalEmployeeIds] = useState<number[]>([]);
   const location = data.locations.find((item) => item.id === Number(locationId));
   const selectedEmployee = data.employees.find((item) => item.id === Number(employeeId));
   const fieldAccount = data.users.find((member) => member.employee_id === selectedEmployee?.id);
@@ -773,7 +839,8 @@ export function VisitForm({
     !data.workflows.length && "a visit type",
   ].filter(Boolean);
   const customerLocations = data.locations.filter((l) => l.customer_id === customer?.id && l.status !== "Inactive");
-  const availableEmployees = data.employees.filter((e) => e.status === "Active" && e.branch_id === customer?.branch_id);
+  const availableEmployees = data.employees.filter((e) => e.status === "Active" &&
+    (e.authorized_branch_ids ?? [e.branch_id]).includes(customer?.branch_id ?? -1));
   const siteHint = location ? [location.address, location.operating_hours,
     hasField(data.user, "siteGeofence") && (location.latitude === null || location.longitude === null)
       ? "The technician can suggest an entrance pin on arrival." : undefined,
@@ -788,6 +855,7 @@ export function VisitForm({
     setCustomer(id);
     setLocation("");
     setEmployee("");
+    setAdditionalEmployeeIds([]);
   }
   function selectWorkflow(id: string, snapshot = data) {
     const previous = data.workflows.find((row) => row.id === Number(workflowId));
@@ -813,6 +881,8 @@ export function VisitForm({
               scheduled_at: isoFromLocal(body.scheduled_at, data.user),
               override: body.override === "on",
               ...(returnFrom && { return_from: returnFrom.id, location_id: locationId }),
+              ...(followupId !== undefined && { followup_id: followupId }),
+              ...(!returnFrom && { additional_employee_ids: additionalEmployeeIds }),
             })
           }
         >
@@ -847,13 +917,22 @@ export function VisitForm({
             options={pair(availableEmployees)}
             first={!customer ? "Choose a customer first" : !availableEmployees.length ? "No active employees in this branch" : "Select an employee"}
             value={employeeId}
-            onChange={(e) => setEmployee(e.target.value)}
+            onChange={(e) => { setEmployee(e.target.value); setAdditionalEmployeeIds((current) => current.filter((id) => String(id) !== e.target.value)); }}
             disabled={!customer}
             required
             add={customer && hasSection(data.user, "employees", "add") ? { label: "Add employee", onClick: () => setNested({
               kind: "employees", fixedBranch: customer.branch_id, select: (id) => setEmployee(String(id)),
             }) } : undefined}
           />
+          {!returnFrom && <fieldset className="wide">
+            <legend>Additional employees (optional)</legend>
+            <p className="field-hint">Co-assignees can open this visit and coordinate with the primary employee. Select only people authorized for this branch.</p>
+            {availableEmployees.filter((employee) => String(employee.id) !== employeeId).map((employee) => <label className="check" key={employee.id}>
+              <input type="checkbox" checked={additionalEmployeeIds.includes(employee.id)} disabled={!customer || additionalEmployeeIds.length >= 5 && !additionalEmployeeIds.includes(employee.id)}
+                onChange={(event) => setAdditionalEmployeeIds((current) => event.target.checked ? [...current, employee.id] : current.filter((id) => id !== employee.id))} />
+              {employee.name}
+            </label>)}
+          </fieldset>}
           <Pick
             label="Visit type"
             name="workflow_id"
@@ -870,11 +949,8 @@ export function VisitForm({
             label={"Arrival time (" + tz(data.user) + ")"}
             name="scheduled_at"
             type="datetime-local"
-            defaultValue={
-              prefill
-                ? prefill + "T09:00"
-                : localValue(Date.now() + 3_600_000, data.user)
-            }
+            value={scheduledAt}
+            onChange={(event) => setScheduledAt(event.target.value)}
             required
           />
           <Field
@@ -917,7 +993,8 @@ export function VisitForm({
                 max="26"
                 name="occurrences"
               placeholder="e.g. 4"
-                defaultValue="4"
+                value={occurrences}
+                onChange={(event) => setOccurrences(event.target.value)}
                 required
               />
               <Field
@@ -927,11 +1004,15 @@ export function VisitForm({
               placeholder="e.g. 7"
                 min="1"
                 max="180"
-                defaultValue="7"
+                value={interval}
+                onChange={(event) => setIntervalDays(event.target.value)}
                 required
               />
             </>
           )}
+          <ScheduleWarnings data={data} time={scheduledAt} duration={Number(duration)}
+            employeeIds={[Number(employeeId), ...additionalEmployeeIds]}
+            occurrences={repeat ? Number(occurrences) : 1} interval={repeat ? Number(interval) : 7} />
           <label className="check wide">
             <input type="checkbox" name="override" />
             Allow overlapping assignments
@@ -962,6 +1043,7 @@ export function VisitDetail({
   const [detail, setDetail] = useState<VisitDetails | null>(null);
   const [error, setError] = useState("");
   const [action, setAction] = useState("");
+  const [newTime, setNewTime] = useState(() => localValue(visit.scheduled_at, data.user));
   const [review, setReview] = useState("Approved");
   const [reassignEmployee, setReassignEmployee] = useState("");
   const [addReassignEmployee, setAddReassignEmployee] = useState(false);
@@ -1042,6 +1124,10 @@ export function VisitDetail({
             <span>Assigned to</span>
             <strong>{visit.employee}</strong>
           </div>
+          {visit.additional_employees?.length ? <div>
+            <span>Also assigned</span>
+            <strong>{visit.additional_employees.map((employee) => employee.name).join(", ")}</strong>
+          </div> : null}
           <div>
             <span>Visit type</span>
             <strong>
@@ -1089,7 +1175,8 @@ export function VisitDetail({
               {hasSection(data.user, "employees") && <ActionButton icon={UserRoundCog}
                 onClick={() => { setReassignEmployee(""); setAction("reassign"); }}>Reassign</ActionButton>}
               {visit.status === "Scheduled" && <ActionButton icon={Pencil} onClick={() => setAction("edit-reference")}>Edit work order</ActionButton>}
-              {visit.status === "Scheduled" && Date.parse(visit.scheduled_at) + visit.duration * 60_000 <= Date.now() && (
+              {visit.status === "Scheduled" &&
+                Date.parse(visit.scheduled_at) + (visit.duration + (data.defaults?.late_grace_minutes ?? 15)) * 60_000 <= Date.now() && (
                 <ActionButton icon={CircleAlert} onClick={() => setAction("mark-missed")}>Mark missed</ActionButton>
               )}
             </>
@@ -1132,16 +1219,19 @@ export function VisitDetail({
               )
             }
           >
-            {action === "reschedule" && (
+            {action === "reschedule" && (<>
               <Field
                 label={"New time (" + tz(data.user) + ")"}
                 type="datetime-local"
                 name="scheduled_at"
-                defaultValue={localValue(visit.scheduled_at, data.user)}
+                value={newTime}
+                onChange={(event) => setNewTime(event.target.value)}
                 required
                 wide
               />
-            )}
+              <ScheduleWarnings data={data} time={newTime} duration={visit.duration}
+                employeeIds={[visit.employee_id, ...visit.additional_employees?.map(({ id }) => id) ?? []]} exclude={visit.id} />
+            </>)}
             {action === "reassign" && (
               <Pick
                 label="New employee"
@@ -1149,7 +1239,7 @@ export function VisitDetail({
                   data.employees.filter(
                     (e) =>
                       e.status === "Active" &&
-                      e.branch_id === visit.branch_id &&
+                      (e.authorized_branch_ids ?? [e.branch_id]).includes(visit.branch_id) &&
                       e.id !== visit.employee_id,
                   ),
                 )}

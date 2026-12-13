@@ -82,6 +82,7 @@ function Reading({ label, point, date }: { label: string; point: LocationReading
       {point.distance !== undefined && <p>{point.distance} m from the site · {point.radius} m geofence</p>}
       {point.latitude !== undefined && <p>GPS {point.latitude.toFixed(5)}, {point.longitude?.toFixed(5)} · accuracy {point.accuracy} m</p>}
       {point.reason && <p>{point.reason}</p>}
+      {point.arrival_timing && <p>{point.arrival_timing}</p>}
     </div>
   );
 }

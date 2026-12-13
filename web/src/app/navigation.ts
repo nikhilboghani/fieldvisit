@@ -6,6 +6,7 @@ import {
   House,
   MapPin,
   Settings,
+  CreditCard,
   Shield,
   Users,
   Workflow,
@@ -38,7 +39,7 @@ export type Open = (kind: EntityFormKind, record?: Editable) => void;
 export type VisitLink = (visit?: Visit) => void;
 export type NewVisit = (prefill?: string) => void;
 export type ModalState =
-  | { kind: "newVisit"; prefill?: string; locationId?: number; returnFrom?: Visit; returnInstructions?: string }
+  | { kind: "newVisit"; prefill?: string; locationId?: number; returnFrom?: Visit; returnInstructions?: string; followupId?: number }
   | { kind: EntityFormKind; record?: Editable }
   | { kind: "invitation"; link: string };
 
@@ -106,6 +107,7 @@ export const settingPaths = {
   policies: "/settings/visit-policies",
   team: "/settings/team-access",
   permissions: "/settings/roles-and-permissions",
+  billing: "/settings/billing",
   account: "/settings/account",
 } as const;
 export type Setting = keyof typeof settingPaths;
@@ -116,6 +118,7 @@ export function canOpenSetting(user: SessionUser, setting: Setting) {
   if (setting === "account") return true;
   if (user.role === "technician") return false;
   if (setting === "team" || setting === "permissions") return user.role === "owner";
+  if (setting === "billing") return user.role === "owner";
   if (setting === "policies") return hasSection(user, "workflows") || hasField(user, "siteGeofence");
   return hasSection(user, setting);
 }

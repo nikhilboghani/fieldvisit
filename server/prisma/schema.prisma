@@ -20,6 +20,22 @@ model Organization {
   role_permissions Json @default("{}")
   default_visit_duration Int @default(60)
   default_geofence_radius Int @default(100)
+  working_days Json @default("[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"]")
+  working_hours Json @default("{\"start\":\"09:00\",\"end\":\"18:00\"}")
+  early_checkin_minutes Int @default(30)
+  late_grace_minutes Int @default(15)
+  approval_policy String @default("Manager review")
+  evidence_retention_days Int @default(365)
+  subscription_plan String @default("starter")
+  subscription_status String @default("trialing")
+  trial_ends_at DateTime? @db.Timestamptz(6)
+  subscription_renews_at DateTime? @db.Timestamptz(6)
+  subscription_cancel_at DateTime? @db.Timestamptz(6)
+  billing_grace_days Int @default(7)
+  notification_preferences Json @default("{\"assignment\":true,\"review\":true,\"reschedule\":true,\"reminder\":true,\"followup\":true}")
+  subscription_past_due_at DateTime? @db.Timestamptz(6)
+  stripe_customer_id String?
+  stripe_subscription_id String?
   members Member[]
   branches Branch[]
   employees Employee[]
@@ -30,7 +46,113 @@ model Organization {
   activities Activity[]
   followups Followup[]
   platformAccess PlatformAccess[]
+  invitationEvents InvitationEvent[]
+  notificationJobs NotificationJob[]
+  dataRequests DataRequest[]
+  rescheduleRequests VisitRescheduleRequest[]
+  visitAssignees VisitAssignee[]
+  billingEvents BillingEvent[]
+  billingInvoices BillingInvoice[]
+  reportSchedules ReportSchedule[]
+  reportExports ReportExport[]
+  customerImports CustomerImport[]
+  preservationHolds EvidencePreservationHold[]
   @@map("organizations")
+  @@schema("fieldvisit")
+}
+
+model BillingEvent {
+  id Int @id @default(autoincrement())
+  org_id Int
+  kind String
+  status String @default("Recorded")
+  provider_event_id String?
+  amount_minor Int?
+  currency String @default("INR")
+  reason String @default("")
+  occurred_at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  @@unique([org_id, provider_event_id])
+  @@index([org_id, occurred_at])
+  @@map("billing_events")
+  @@schema("fieldvisit")
+}
+
+model BillingInvoice {
+  id Int @id @default(autoincrement())
+  org_id Int
+  provider_invoice_id String
+  status String @default("open")
+  amount_minor Int @default(0)
+  currency String @default("INR")
+  hosted_url String @default("")
+  pdf_url String @default("")
+  issued_at DateTime? @db.Timestamptz(6)
+  due_at DateTime? @db.Timestamptz(6)
+  paid_at DateTime? @db.Timestamptz(6)
+  retry_count Int @default(0)
+  next_retry_at DateTime? @db.Timestamptz(6)
+  last_retry_at DateTime? @db.Timestamptz(6)
+  failure_reason String @default("")
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @updatedAt @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  @@unique([org_id, provider_invoice_id])
+  @@index([org_id, created_at])
+  @@map("billing_invoices")
+  @@schema("fieldvisit")
+}
+
+model ReportSchedule {
+  id Int @id @default(autoincrement())
+  org_id Int
+  requested_by Int
+  frequency String
+  report_kind String
+  next_run DateTime @db.Timestamptz(6)
+  active Boolean @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  requester Member @relation(fields:[org_id,requested_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  exports ReportExport[]
+  @@index([active,next_run])
+  @@map("report_schedules")
+  @@schema("fieldvisit")
+}
+
+model ReportExport {
+  id Int @id @default(autoincrement())
+  org_id Int
+  schedule_id Int?
+  requested_by Int
+  status String @default("Pending")
+  content String @default("") @db.Text
+  error String @default("")
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  completed_at DateTime? @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  schedule ReportSchedule? @relation(fields:[schedule_id], references:[id], onDelete:SetNull, onUpdate:NoAction)
+  requester Member @relation(fields:[org_id,requested_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@index([org_id,created_at])
+  @@map("report_exports")
+  @@schema("fieldvisit")
+}
+
+model CustomerImport {
+  id Int @id @default(autoincrement())
+  org_id Int
+  requested_by Int?
+  branch_id Int
+  status String @default("Preview")
+  imported_count Int @default(0)
+  failed_count Int @default(0)
+  rows Json @default("[]")
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:Cascade, onUpdate:NoAction)
+  requester Member? @relation(fields:[org_id,requested_by], references:[org_id,id], onDelete:SetNull, onUpdate:NoAction)
+  branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@index([org_id,created_at])
+  @@map("customer_imports")
   @@schema("fieldvisit")
 }
 
@@ -51,6 +173,19 @@ model Member {
   sessions Session[]
   platformAdmin PlatformAdmin?
   employee Employee? @relation(fields:[org_id,employee_id], references:[org_id,id], onDelete: NoAction, onUpdate: NoAction)
+  managed_employees Employee[] @relation("EmployeeReportingManager")
+  invitation_events InvitationEvent[]
+  notification_jobs NotificationJob[]
+  data_requests DataRequest[] @relation("DataRequestRequester")
+  resolved_data_requests DataRequest[] @relation("DataRequestResolver")
+  report_schedules ReportSchedule[]
+  report_exports ReportExport[]
+  customer_imports CustomerImport[]
+  preservation_holds_placed EvidencePreservationHold[] @relation("PreservationHoldPlacer")
+  preservation_holds_released EvidencePreservationHold[] @relation("PreservationHoldReleaser")
+  requested_reschedules VisitRescheduleRequest[] @relation("RescheduleRequester")
+  reviewed_reschedules VisitRescheduleRequest[] @relation("RescheduleReviewer")
+  @@unique([org_id,id])
   @@unique([org_id,employee_id])
   @@map("users")
   @@schema("fieldvisit")
@@ -67,6 +202,44 @@ model Session {
   @@schema("fieldvisit")
 }
 
+model InvitationEvent {
+  id Int @id @default(autoincrement())
+  org_id Int
+  member_id Int
+  action String
+  channel String @default("Manual link")
+  status String
+  details String @default("")
+  actor String
+  at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
+  member Member @relation(fields:[org_id,member_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@index([org_id,member_id,at])
+  @@map("invitation_events")
+  @@schema("fieldvisit")
+}
+
+model DataRequest {
+  id Int @id @default(autoincrement())
+  org_id Int
+  requested_by Int
+  resolved_by Int?
+  kind String
+  status String @default("Pending")
+  reason String @default("")
+  execute_after DateTime? @db.Timestamptz(6)
+  confirmation_hash String?
+  requested_at DateTime @default(now()) @db.Timestamptz(6)
+  resolved_at DateTime? @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
+  requester Member @relation("DataRequestRequester", fields:[org_id,requested_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  resolver Member? @relation("DataRequestResolver", fields:[org_id,resolved_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@unique([org_id,id])
+  @@index([org_id,status,requested_at])
+  @@map("data_requests")
+  @@schema("fieldvisit")
+}
+
 model Branch {
   id Int @id @default(autoincrement())
   org_id Int
@@ -78,8 +251,10 @@ model Branch {
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   members Member[]
   employees Employee[]
+  employeeAccess EmployeeBranchAccess[]
   customers Customer[]
   visits Visit[]
+  customer_imports CustomerImport[]
   @@unique([org_id,id])
   @@unique([org_id,name])
   @@unique([org_id,branch_code])
@@ -96,14 +271,31 @@ model Employee {
   phone String @default("")
   designation String @default("")
   employee_code String?
+  reporting_manager_id Int?
   status String @default("Active")
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   visits Visit[]
   account Member?
+  assignees VisitAssignee[]
+  reporting_manager Member? @relation("EmployeeReportingManager", fields:[org_id,reporting_manager_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  branchAccess EmployeeBranchAccess[]
   @@unique([org_id,id])
   @@unique([org_id,employee_code])
+  @@index([org_id,reporting_manager_id])
   @@map("employees")
+  @@schema("fieldvisit")
+}
+
+model EmployeeBranchAccess {
+  org_id Int
+  employee_id Int
+  branch_id Int
+  employee Employee @relation(fields:[org_id,employee_id], references:[org_id,id], onDelete:Cascade, onUpdate:NoAction)
+  branch Branch @relation(fields:[org_id,branch_id], references:[org_id,id], onDelete:Cascade, onUpdate:NoAction)
+  @@id([org_id, employee_id, branch_id])
+  @@index([org_id, branch_id, employee_id])
+  @@map("employee_branch_access")
   @@schema("fieldvisit")
 }
 
@@ -202,7 +394,12 @@ model Visit {
   replacements Visit[] @relation("Replacement")
   activity Activity[]
   photos VisitPhoto[]
+  preservation_holds EvidencePreservationHold[]
+  notification_jobs NotificationJob[]
+  rescheduleRequests VisitRescheduleRequest[]
+  assignees VisitAssignee[]
   followups Followup[]
+  returnFollowup Followup? @relation("FollowupReturnVisit")
   @@unique([org_id,id])
   @@index([org_id,branch_id,scheduled_at])
   @@index([org_id,employee_id,scheduled_at])
@@ -217,10 +414,95 @@ model VisitPhoto {
   source String
   mime String
   content Bytes
+  upload_id String? @db.Uuid
+  sha256 String @default("")
+  captured_at DateTime? @db.Timestamptz(6)
   created_at DateTime @default(now()) @db.Timestamptz(6)
   visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   @@index([org_id,visit_id,id])
+  @@unique([org_id,visit_id,upload_id], map:"visit_photos_upload_unique")
   @@map("visit_photos")
+  @@schema("fieldvisit")
+}
+
+model EvidencePreservationHold {
+  id Int @id @default(autoincrement())
+  org_id Int
+  visit_id Int
+  placed_by Int
+  released_by Int?
+  reason String
+  status String @default("Active")
+  placed_at DateTime @default(now()) @db.Timestamptz(6)
+  released_at DateTime? @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete: Cascade, onUpdate: NoAction)
+  visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete: Cascade, onUpdate: NoAction)
+  placer Member @relation("PreservationHoldPlacer", fields:[org_id,placed_by], references:[org_id,id], onDelete: NoAction, onUpdate: NoAction)
+  releaser Member? @relation("PreservationHoldReleaser", fields:[org_id,released_by], references:[org_id,id], onDelete: NoAction, onUpdate: NoAction)
+  @@index([org_id,status,placed_at])
+  @@map("evidence_preservation_holds")
+  @@schema("fieldvisit")
+}
+
+model NotificationJob {
+  id Int @id @default(autoincrement())
+  org_id Int
+  visit_id Int
+  recipient_id Int
+  kind String
+  scheduled_for DateTime @db.Timestamptz(6)
+  status String @default("Pending")
+  attempts Int @default(0)
+  last_error String @default("")
+  delivered_at DateTime? @db.Timestamptz(6)
+  email_status String @default("Skipped")
+  email_attempts Int @default(0)
+  email_last_error String @default("")
+  email_delivered_at DateTime? @db.Timestamptz(6)
+  email_next_attempt_at DateTime? @db.Timestamptz(6)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
+  visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:Cascade, onUpdate:NoAction)
+  recipient Member @relation(fields:[org_id,recipient_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@unique([org_id,visit_id,recipient_id,kind])
+  @@index([status,scheduled_for])
+  @@map("notification_jobs")
+  @@schema("fieldvisit")
+}
+
+model VisitRescheduleRequest {
+  id Int @id @default(autoincrement())
+  org_id Int
+  visit_id Int
+  requested_by Int
+  reviewed_by Int?
+  requested_at DateTime @default(now()) @db.Timestamptz(6)
+  proposed_scheduled_at DateTime @db.Timestamptz(6)
+  reason String
+  status String @default("Pending")
+  reviewed_at DateTime? @db.Timestamptz(6)
+  review_reason String @default("")
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
+  visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  requester Member @relation("RescheduleRequester", fields:[org_id,requested_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  reviewer Member? @relation("RescheduleReviewer", fields:[org_id,reviewed_by], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@unique([org_id,id])
+  @@index([org_id,status,requested_at])
+  @@map("visit_reschedule_requests")
+  @@schema("fieldvisit")
+}
+
+model VisitAssignee {
+  org_id Int
+  visit_id Int
+  employee_id Int
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
+  visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:Cascade, onUpdate:NoAction)
+  employee Employee @relation(fields:[org_id,employee_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  @@id([org_id,visit_id,employee_id])
+  @@index([org_id,employee_id,visit_id])
+  @@map("visit_assignees")
   @@schema("fieldvisit")
 }
 
@@ -243,12 +525,15 @@ model Followup {
   id Int @id @default(autoincrement())
   org_id Int
   visit_id Int
+  return_visit_id Int?
   action String
   due DateTime @db.Date
   status String @default("Open")
   organization Organization @relation(fields:[org_id], references:[id], onDelete:NoAction, onUpdate:NoAction)
   visit Visit @relation(fields:[org_id,visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
+  returnVisit Visit? @relation("FollowupReturnVisit", fields:[org_id,return_visit_id], references:[org_id,id], onDelete:NoAction, onUpdate:NoAction)
   @@index([org_id,visit_id])
+  @@unique([org_id,return_visit_id], map:"followups_return_visit_unique")
   @@map("followups")
   @@schema("fieldvisit")
 }

@@ -1,4 +1,4 @@
-import type { Assignment, DirectoryRows, EntityKind, Visit, VisitDetails } from "@fieldvisit/contracts";
+import type { Assignment, DirectoryRows, EntityKind, Visit, VisitDetails, VisitExecution } from "@fieldvisit/contracts";
 import { fields, hasField, hasSection, permissionLabels, type FieldAction, type FieldKey, type SectionAction, type SectionKey } from "@fieldvisit/contracts/permissions";
 import { HttpError, type User } from "../../http.js";
 
@@ -48,7 +48,9 @@ export function visibleSite<T extends Visit | Assignment>(user: User, row: T): T
 }
 
 export function visibleAssignment(user: User, row: Assignment): Assignment {
-  return { ...visibleSite(user, row), dispatch: {
+  const execution = row.execution as VisitExecution & { otp?: { code_hash?: string } };
+  const safeExecution = execution.otp ? { ...execution, otp: (({ code_hash: _hash, ...safe }) => safe)(execution.otp) } : execution;
+  return { ...visibleSite(user, row), execution: safeExecution, dispatch: {
     dispatch_contact_name: hasField(user, "dispatchContact") ? row.dispatch.dispatch_contact_name : "",
     dispatch_phone: hasField(user, "dispatchPhone") ? row.dispatch.dispatch_phone : "",
   } };
@@ -59,16 +61,18 @@ export function visibleVisitDetails(user: User, detail: VisitDetails): VisitDeta
   const photos = hasField(user, "visitPhotos");
   const signatures = hasField(user, "visitSignatures");
   const { execution } = detail;
+  const executionWithOtp = execution as VisitExecution & { otp?: { code_hash?: string; [key: string]: unknown } };
+  const safeExecution = executionWithOtp.otp ? { ...executionWithOtp, otp: (({ code_hash: _hash, ...safe }) => safe)(executionWithOtp.otp) } : executionWithOtp;
   const acknowledgement = (value: typeof execution.acknowledgement) =>
     !signatures && value && "name" in value ? { name: value.name } : value;
   return {
     ...detail,
     execution: {
-      ...execution,
+      ...safeExecution,
       check_in: gps ? execution.check_in : undefined,
       check_out: gps ? execution.check_out : undefined,
       acknowledgement: acknowledgement(execution.acknowledgement),
-      submissions: execution.submissions?.map((item) => ({
+      submissions: safeExecution.submissions?.map((item) => ({
         ...item,
         acknowledgement: acknowledgement(item.acknowledgement)!,
         photo_ids: photos ? item.photo_ids : undefined,

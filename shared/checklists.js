@@ -15,6 +15,8 @@ export function outsideExpectedRange(item, value) {
 
 export function checklistVisible(items, answers, index) {
   const condition = items[index]?.when;
-  return !condition || (condition.item < index && answers?.[condition.item] === condition.answer &&
+  const actual = condition && answers?.[condition.item];
+  const matches = condition?.item < index && (Array.isArray(actual) ? actual.includes(condition.answer) : actual === condition?.answer);
+  return !condition || (matches &&
     checklistVisible(items, answers, condition.item));
 }

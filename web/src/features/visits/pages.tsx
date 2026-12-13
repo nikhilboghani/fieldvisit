@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import type { Visit, VisitStatus, Workspace } from "@fieldvisit/contracts";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, RefreshCw, UsersRound } from "lucide-react";
+import type { Visit, VisitRescheduleRequest, VisitStatus, Workspace } from "@fieldvisit/contracts";
 import { visitStatuses, type Filters, type NewVisit, type VisitLink } from "../../app/navigation";
 import { ActionButton, ClearFilters, Header, SearchBox, IconAction } from "../../components/layout";
 import { Pagination, rowNumber, useRemotePage } from "../../components/pagination";
 import { SearchableSelect } from "../../components/searchable-select";
+import { Field, Form, Modal } from "../../forms";
 import { VisitTable } from "../../dashboard";
-import { currentDay, dayKey, dayLabel, shiftDay } from "../../lib";
+import { api, currentDay, dayKey, dayLabel, errorText, formatTime, isoFromLocal, localValue, shiftDay } from "../../lib";
 
 export function Visits({
   data,
@@ -28,6 +29,20 @@ export function Visits({
     ...(filters.review && { review: "true" }),
     ...(query.trim() && { search: query.trim() }),
   }, data.visits);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkEmployee, setBulkEmployee] = useState("");
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState("");
+  const activeEmployees = data.employees.filter((employee) => employee.status === "Active");
+  async function bulkAssign() {
+    if (!selected.size || !bulkEmployee || !bulkReason.trim()) return;
+    setBulkBusy(true); setBulkError("");
+    try {
+      await api("/visits/bulk-assign", "POST", { visit_ids: [...selected], employee_id: Number(bulkEmployee), reason: bulkReason });
+      setSelected(new Set()); setBulkReason(""); await results.reload();
+    } catch (error) { setBulkError(errorText(error)); } finally { setBulkBusy(false); }
+  }
   return (
     <>
       <Header
@@ -41,6 +56,16 @@ export function Visits({
           </button>
         )}
       </Header>
+      {data.rescheduleRequests?.some((request) => request.status === "Pending" || request.status === "Suggested") &&
+        <RescheduleRequests data={data} reload={results.reload} />}
+      {selected.size > 0 && <section className="panel bulk-assignment">
+        <div className="section-head"><div><h2>Bulk assign {selected.size} visit{selected.size === 1 ? "" : "s"}</h2><p>Only scheduled visits in branches authorized for the selected employee can be reassigned.</p></div></div>
+        {bulkError && <p className="form-error" role="alert">{bulkError}</p>}
+        <div className="form-grid"><SearchableSelect label="Assign to" value={bulkEmployee} onChange={(event) => setBulkEmployee(event.target.value)} first="Choose an employee" options={activeEmployees.map((employee) => [String(employee.id), employee.name])} />
+          <Field label="Reason" value={bulkReason} required maxLength={900} placeholder="e.g. Route coverage changed." onChange={(event) => setBulkReason(event.target.value)} />
+          <ActionButton icon={UsersRound} className="primary" disabled={bulkBusy || !bulkEmployee || !bulkReason.trim()} onClick={() => void bulkAssign()}>Apply assignment</ActionButton>
+        </div>
+      </section>}
       <section className="panel">
         <div className="filters">
           <SearchBox
@@ -83,11 +108,58 @@ export function Visits({
         {results.loading && <p role="status">Loading visits…</p>}
         {results.error && <p className="form-error" role="alert">{results.error} <ActionButton icon={RefreshCw} className="link-button" onClick={() => void results.reload().catch(() => {})}>Retry</ActionButton></p>}
         {!results.loading && !results.error && <VisitTable rows={results.items} user={data.user} onVisit={onVisit}
+          selectedIds={selected} toggleSelected={(id) => setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })}
           firstNumber={rowNumber(0, results.controls)} />}
         <Pagination {...results.controls} label="Visits" />
       </section>
     </>
   );
+}
+
+function RescheduleRequests({ data, reload }: { data: Workspace; reload: () => Promise<void> }) {
+  const [decided, setDecided] = useState<number[]>([]);
+  const [decision, setDecision] = useState<{ request: VisitRescheduleRequest; action: "approve" | "reject" | "suggest" }>();
+  const [notice, setNotice] = useState("");
+  const pending = data.rescheduleRequests?.filter((request) => request.status === "Pending" && !decided.includes(request.id)) ?? [];
+  const close = () => setDecision(undefined);
+  const title = decision?.action === "approve" ? "Approve request"
+    : decision?.action === "suggest" ? "Suggest a time" : "Reject request";
+  async function saveDecision(body: Record<string, string>) {
+    if (!decision) return;
+    const { request, action } = decision;
+    const result = await api<{ status: string; warnings?: string[] }>(`/reschedule-requests/${request.id}`, "PATCH", {
+      action,
+      reason: body.reason,
+      ...(action === "suggest" && { scheduled_at: isoFromLocal(body.scheduled_at, data.user) }),
+    });
+    setDecided((current) => [...current, request.id]);
+    setNotice([action === "suggest" ? "Suggested time sent." : `Request ${result.status.toLowerCase()}.`, ...result.warnings ?? []].join(" "));
+    close();
+    void reload();
+  }
+  return <>
+    {notice && <p className="notice" role="status">{notice}</p>}
+    {pending.length > 0 && <section className="panel reschedule-requests">
+    <div className="section-head"><div><h2>Reschedule requests</h2><p>Approve, suggest, or reject employee requests. A suggestion waits for employee acceptance; approval changes the visit time and refreshes reminders.</p></div></div>
+    <div className="table-scroll"><table><thead><tr><th>Visit</th><th>Current time</th><th>Requested time</th><th>Reason</th><th>Requested by</th><th /></tr></thead><tbody>
+      {pending.map((request) => <tr key={request.id}><td>{request.customer} · {request.location}</td><td>{formatTime(request.current_scheduled_at, data.user)}</td><td>{formatTime(request.proposed_scheduled_at, data.user)}</td><td>{request.reason}</td><td>{request.requested_by}</td><td><div className="detail-actions">
+        <button className="primary" onClick={() => setDecision({ request, action: "approve" })}>Approve</button>
+        <button className="secondary" onClick={() => setDecision({ request, action: "suggest" })}>Suggest time</button>
+        <button className="secondary" onClick={() => setDecision({ request, action: "reject" })}>Reject</button>
+      </div></td></tr>)}
+    </tbody></table></div>
+    </section>}
+    {decision && <Modal title={title} close={close}>
+      <Form button={title} close={close} onSave={saveDecision} grid={false}>
+        {decision.action === "suggest"
+          ? <Field name="scheduled_at" label="Suggested appointment" type="datetime-local"
+              defaultValue={localValue(decision.request.proposed_scheduled_at, data.user)} hint={data.user.timezone} required />
+          : <p>{decision.request.customer} · {formatTime(decision.request.proposed_scheduled_at, data.user)}</p>}
+        <Field name="reason" label={decision.action === "reject" ? "Reason for rejection" : "Reason (optional)"}
+          maxLength={1200} required={decision.action === "reject"} />
+      </Form>
+    </Modal>}
+  </>;
 }
 export function Calendar({
   data,

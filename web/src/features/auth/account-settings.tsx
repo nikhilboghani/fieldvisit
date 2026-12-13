@@ -9,7 +9,7 @@ import type {
 import { canAddBranch, DirectoryShortcutForm, Field, Form, Modal, Pick, type Save } from "../../forms";
 import { authConfigured, requestPasswordReset } from "../../auth";
 import { Badge, Empty } from "../../dashboard";
-import { availableBranches, errorText, initials } from "../../lib";
+import { availableBranches, errorText, formatTime, initials } from "../../lib";
 import { ActionButton, ClearFilters, SearchBox, IconAction } from "../../components/layout";
 import { Pagination, RowNumber, RowNumberHeading, rowNumber, useLocalPage } from "../../components/pagination";
 import { settingPaths } from "../../app/navigation";
@@ -141,7 +141,11 @@ export function TeamAccess({ data, save, invite }: { data: Workspace; save: Save
                     </td>
                     <td role="cell" data-label="Role">{roleLabels[member.role]}</td>
                     <td role="cell" data-label="Branch">{branchName(member)}</td>
-                    <td role="cell" data-label="Status"><Badge>{member.status}</Badge></td>
+                    <td role="cell" data-label="Status"><Badge>{member.status}</Badge>
+                      {member.invitation_last_action && member.invitation_last_at && <span className="cell-sub">
+                        {member.invitation_last_action} · {formatTime(member.invitation_last_at, data.user, { dateStyle: "medium", timeStyle: "short" })}
+                      </span>}
+                    </td>
                     <td role="cell" className="table-actions">
                       {member.role !== "owner" && (
                         <div className="row-actions">
@@ -273,7 +277,7 @@ export function AccountSettings({
         <Form key={user.name} button="Save profile" buttonIcon={SaveIcon}
           onSave={(body) => save("/auth/profile", body, "PATCH", undefined, false)}
         >
-          <Field label="Full name" name="name" defaultValue={user.name} autoComplete="name" maxLength={150} required />
+          <Field label="Full name" name="name" defaultValue={user.name} autoComplete="name" maxLength={150} placeholder="e.g. Priya Sharma" required />
           <Field label="Sign-in email" aria-label="Sign-in email" type="email" value={user.email} readOnly hint="Use this email when signing in or recovering your account." />
         </Form>
         <dl className="settings-facts">

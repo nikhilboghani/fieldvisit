@@ -79,7 +79,7 @@ export async function createWorkspace(
   organization: string,
 ) {
   const org = await db.organization.create({
-    data: { name: organization },
+    data: { name: organization, trial_ends_at: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) },
     select: { id: true },
   });
   await setTenant(db, org.id);
@@ -96,4 +96,10 @@ export const claimAccount = (db: Database, id: number, subject: string) =>
   db.member.update({
     where: { id },
     data: { subject, invitation_hash: null, invitation_expires: null },
+  });
+
+export const recordInvitationAccepted = (db: Database, org_id: number, member_id: number, actor: string) =>
+  db.invitationEvent.create({
+    data: { org_id, member_id, action: "Accepted", status: "Accepted", actor },
+    select: { id: true },
   });

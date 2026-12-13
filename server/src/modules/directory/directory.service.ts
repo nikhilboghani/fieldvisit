@@ -16,6 +16,7 @@ import { checklistTemplate } from "../visits/visit-checklist.js";
 import * as records from "./directory.repository.js";
 import { assertEditableFields, directorySections, requireSection } from "../workspace/access.js";
 import { workspaceDefaults } from "../workspace/settings.service.js";
+import { assertCanAddBranch, assertCanAddEmployee, assertWorkspaceOperational } from "../workspace/subscription.service.js";
 
 export async function save(
   kind: EntityKind,
@@ -30,9 +31,11 @@ export async function save(
     const previous = id
       ? await records.find(db, kind, id, user, true)
       : undefined;
+    if (id === undefined) await assertWorkspaceOperational(db, user.org_id);
     const name = validateField("name", () => str(body.name, "Name"));
     switch (kind) {
       case "branches": {
+        if (id === undefined) await assertCanAddBranch(db, user);
         const prior = previous as DirectoryRows["branches"] | undefined;
         const branch_code = body.branch_code === undefined ? prior?.branch_code ?? null
           : directoryCode(body.branch_code, "branch_code", "Branch code");
@@ -93,16 +96,37 @@ export async function save(
           status,
         };
         if (kind === "employees") {
+          if (id === undefined) await assertCanAddEmployee(db, user);
           const priorCode = previous && "employee_code" in previous ? previous.employee_code : null;
           const employee_code = body.employee_code === undefined ? priorCode : directoryCode(body.employee_code, "employee_code", "Employee code");
+          const reporting_manager_id = await reportingManagerId(
+            db,
+            user,
+            body.reporting_manager_id === undefined && prior && "reporting_manager_id" in prior ? prior.reporting_manager_id : body.reporting_manager_id,
+            branch.id,
+          );
+          const authorized_branch_ids = await employeeBranchIds(
+            db,
+            user,
+            body.authorized_branch_ids === undefined && previous && "authorized_branch_ids" in previous
+              ? previous.authorized_branch_ids
+              : body.authorized_branch_ids,
+            branch.id,
+          );
           const employee = await records.save(db, user, {
             kind,
             data: {
               ...common,
               designation: validateField("designation", () => str(body.designation, "Designation", 120, false)),
               employee_code,
+              reporting_manager_id,
+              authorized_branch_ids,
             },
           }, id).catch((error: unknown) => duplicateCode(error, "employee_code", "employee", employee_code));
+          await db.employeeBranchAccess.deleteMany({ where: { org_id: user.org_id, employee_id: employee.id } });
+          await db.employeeBranchAccess.createMany({
+            data: authorized_branch_ids.map((branch_id) => ({ org_id: user.org_id, employee_id: employee.id, branch_id })),
+          });
           if (self) {
             const { count } = await db.member.updateMany({
               where: { id: user.id, org_id: user.org_id, role: "owner", employee_id: null },
@@ -206,6 +230,96 @@ export async function save(
     }
   }, user.org_id);
 }
+
+export function employeeHistory(user: User, id: number) {
+  requireSection(user, "employees");
+  return transaction(async (db) => {
+    const employee = await records.find(db, "employees", id, user);
+    const rows = await db.visit.findMany({
+      where: {
+        org_id: user.org_id,
+        employee_id: id,
+        ...(user.branch_id === null ? {} : { branch_id: user.branch_id }),
+      },
+      orderBy: [{ scheduled_at: "desc" }, { id: "desc" }],
+      take: 100,
+      select: {
+        id: true, employee_id: true, scheduled_at: true, status: true, outcome: true,
+        verification: true, review: true, work_order_reference: true, checklist_exception: true,
+        workflow: { select: { name: true } },
+        branch: { select: { name: true } },
+        location: { select: { name: true, address: true, customer: { select: { id: true, name: true, category: true } } } },
+      },
+    });
+    const visits = rows.map((row) => ({
+      id: row.id,
+      employee_id: row.employee_id,
+      scheduled_at: row.scheduled_at.toISOString(),
+      status: row.status,
+      outcome: row.outcome,
+      verification: row.verification,
+      review: row.review,
+      work_order_reference: row.work_order_reference,
+      checklist_exception: row.checklist_exception,
+      workflow: row.workflow.name,
+      branch: row.branch.name,
+      location: row.location.name,
+      address: row.location.address,
+      customer_id: row.location.customer.id,
+      customer: row.location.customer.name,
+      customer_category: row.location.customer.category,
+    }));
+    const total = visits.length;
+    const completed = visits.filter((row) => row.status === "Completed").length;
+    const missed = visits.filter((row) => row.status === "Missed").length;
+    const cancelled = visits.filter((row) => row.status === "Cancelled").length;
+    const exceptions = visits.filter((row) => row.verification !== "Verified" || row.checklist_exception ||
+      (row.outcome && row.outcome !== "Successfully completed") || row.review === "Investigating").length;
+    return {
+      employee,
+      metrics: {
+        total, completed, missed, cancelled,
+        scheduled: visits.filter((row) => row.status === "Scheduled").length,
+        in_progress: visits.filter((row) => row.status === "In progress").length,
+        exceptions,
+        approved: visits.filter((row) => row.review === "Approved").length,
+        pending_review: visits.filter((row) => ["Pending review", "Investigating"].includes(row.review)).length,
+        completion_rate: total ? Math.round((completed / total) * 100) : 0,
+      },
+      visits,
+    };
+  }, user.org_id);
+}
+
+async function reportingManagerId(db: Database, user: User, value: unknown, employeeBranch: number) {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  const id = int(value, "Reporting manager");
+  const manager = await db.member.findFirst({
+    where: {
+      id,
+      org_id: user.org_id,
+      role: { in: ["owner", "manager"] },
+      disabled_at: null,
+      OR: [{ branch_id: null }, { branch_id: employeeBranch }],
+    },
+    select: { id: true },
+  });
+  if (!manager) throw fieldError("reporting_manager_id", "Choose an active owner or manager in this workspace and branch.");
+  return manager.id;
+}
+
+async function employeeBranchIds(db: Database, user: User, value: unknown, primaryBranch: number) {
+  if (value !== undefined && user.role !== "owner")
+    throw new HttpError(403, "Only the workspace owner can manage an employee's authorized branches.");
+  const raw = value === undefined ? [primaryBranch] : value;
+  if (!Array.isArray(raw) || raw.length === 0) throw fieldError("authorized_branch_ids", "Select at least one authorized branch.");
+  const ids = [...new Set(raw.map((item) => int(item, "Authorized branch")))];
+  if (!ids.includes(primaryBranch)) ids.push(primaryBranch);
+  const branches = await db.branch.findMany({ where: { org_id: user.org_id, id: { in: ids } }, select: { id: true } });
+  if (branches.length !== ids.length) throw fieldError("authorized_branch_ids", "Choose branches from this workspace.");
+  return ids;
+}
+
 export function directoryCode(value: unknown, field: string, label: string) {
   return validateField(field, () => {
     const code = str(value, label, 30, false);

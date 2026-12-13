@@ -27,6 +27,22 @@ body {
   margin: 0;
   min-width: 320px;
 }
+.app-error-screen {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  background: #f5f6fb;
+}
+.app-error-screen p {
+  max-width: 460px;
+  color: var(--muted);
+}
+.app-error-screen .primary {
+  justify-self: center;
+}
 button,
 input,
 select,
@@ -519,6 +535,14 @@ input[type="checkbox"] {
   width: 100%;
   border-radius: 10px;
 }
+
+.report-map-panel {
+  margin-top: 1.25rem;
+}
+
+.report-map {
+  min-height: 360px;
+}
 .site-pin-map:focus-visible {
   outline: 2px solid #5738df;
   outline-offset: 2px;
@@ -966,11 +990,40 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   gap: 10px;
   padding: 17px 19px;
 }
+.section-head > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .section-head p {
   font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 .compact-select {
   font-size: 0.82rem;
+}
+.panel-highlight {
+  margin: 0 19px 18px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f9f9fc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.panel-highlight p {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+}
+.panel-highlight label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+@media (max-width: 700px) {
+  .panel-highlight { align-items: stretch; flex-direction: column; }
 }
 .legend {
   margin: 0 19px 12px;
@@ -1482,10 +1535,25 @@ a.text-row {
   font-size: 0.87rem;
   font-weight: 600;
   line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.form-field > span,
+.form-field > label,
+.field-hint,
+.field-error {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.required-marker {
+  color: #b42318;
+  font-weight: 700;
+  margin-left: 3px;
 }
 .form-field > :is(input, select, textarea),
 .form-field .searchable-select-trigger {
   width: 100%;
+  max-width: 100%;
   min-inline-size: 0;
   min-height: 44px;
   font-size: 0.9375rem;
@@ -1494,6 +1562,7 @@ a.text-row {
 }
 .form-field > textarea {
   min-height: 78px;
+  resize: vertical;
 }
 .form-field > :is(input, select, textarea):disabled,
 .form-field > :is(input, textarea):read-only:not([type="file"]) {
@@ -1540,6 +1609,10 @@ a.text-row {
   min-width: 0;
   gap: 16px;
 }
+.settings-content > .panel {
+  min-width: 0;
+  overflow: hidden;
+}
 .settings-nav {
   display: flex;
   gap: 6px;
@@ -1584,12 +1657,53 @@ a.text-row {
 }
 .settings-panel > .section-head > div {
   flex: 1 1 240px;
+  min-width: 0;
+}
+.settings-panel > .section-head p {
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+}
+.settings-privacy-form,
+.settings-panel > .deletion-confirmation {
+  padding: 0 20px 20px;
 }
 .settings-panel > .form-grid {
   padding: 0 19px 19px;
 }
 .settings-panel > .form-grid .form-actions {
   justify-content: flex-start;
+}
+.settings-panel > .form-stack {
+  min-width: 0;
+}
+.settings-panel > .form-stack > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-panel > .form-stack > button {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+.settings-panel > .section-head p,
+.settings-panel .field-hint {
+  overflow-wrap: anywhere;
+}
+.billing-panel > .report-totals,
+.billing-panel > .table-scroll,
+.billing-panel > .muted,
+.billing-panel > h3 {
+  min-width: 0;
+  margin-inline: 20px;
+}
+.billing-panel > .form-stack {
+  min-width: 0;
+  padding: 0 20px 20px;
+}
+.billing-panel > h3 {
+  margin-top: 18px;
+  margin-bottom: 8px;
 }
 .settings-profile > .form-stack {
   gap: 0;
@@ -2226,6 +2340,26 @@ dialog[data-width="wide"] {
   margin-bottom: 8px;
   font-size: 0.87rem;
 }
+.settings-working-days {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.settings-working-days legend {
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.settings-working-days > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 6px;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -2561,6 +2695,24 @@ dialog[data-width="wide"] {
   }
   .page {
     padding-top: 19px;
+  }
+  .settings-content .settings-panel > .section-head,
+  .settings-content .billing-panel > .section-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .settings-content .settings-panel > .section-head > div,
+  .settings-content .billing-panel > .section-head > div {
+    width: 100%;
+  }
+  .settings-content .settings-panel > .section-head > .primary,
+  .settings-content .settings-panel > .section-head > .secondary,
+  .settings-content .billing-panel > .section-head > .primary,
+  .settings-content .billing-panel > .section-head > .secondary {
+    align-self: flex-start;
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
   }
   .metric-grid {
     grid-template-columns: repeat(2, 1fr);

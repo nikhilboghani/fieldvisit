@@ -13,11 +13,12 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { branchAccess, HttpError, type User } from "../../http.js";
 import { visitFilters, visitPage, type VisitQuery } from "./visit-list.js";
 import { visibleAssignment, visibleSite } from "../workspace/access.js";
-import { hasSection } from "@fieldvisit/contracts/permissions";
+import { hasField, hasSection } from "@fieldvisit/contracts/permissions";
 
-export const photoMetadata = { id: true, source: true, created_at: true } as const;
-export const toPhoto = (row: { id: number; source: string; created_at: Date }): VisitPhoto => ({
-  ...row, created_at: row.created_at.toISOString(), source: row.source as VisitPhoto["source"],
+export const photoMetadata = { id: true, source: true, created_at: true, captured_at: true, sha256: true } as const;
+export const toPhoto = (row: { id: number; source: string; created_at: Date; captured_at: Date | null; sha256: string }): VisitPhoto => ({
+  id: row.id, source: row.source as VisitPhoto["source"], created_at: row.created_at.toISOString(), sha256: row.sha256,
+  ...(row.captured_at && { captured_at: row.captured_at.toISOString() }),
 });
 const locationFields = {
   name: true,
@@ -47,8 +48,10 @@ export async function assignedToAccount(
   const where = {
       ...(query && await visitFilters(db, query, user)),
       org_id: user.org_id,
-      employee_id: employee.id,
-      employee: { status: "Active", account: activeAccount },
+      OR: [
+        { employee_id: employee.id, employee: { status: "Active", account: activeAccount } },
+        { assignees: { some: { employee_id: employee.id, employee: { status: "Active", account: activeAccount } } } },
+      ],
   };
   const load = async (page?: { skip: number; take: number }): Promise<FieldAssignment[]> => {
   const rows = await db.visit.findMany({
@@ -68,6 +71,8 @@ export async function assignedToAccount(
       requires_photo: true,
       requires_signature: true,
       photos: { select: photoMetadata, orderBy: { id: "asc" } },
+      assignees: { select: { employee_id: true, employee: { select: { name: true, status: true } } }, orderBy: { employee_id: "asc" } },
+      rescheduleRequests: { where: { status: { in: ["Pending", "Suggested"] } }, select: { id: true, status: true, proposed_scheduled_at: true, reason: true }, orderBy: { requested_at: "desc" }, take: 1 },
       version: true,
       outcome: true,
       verification: true,
@@ -85,7 +90,7 @@ export async function assignedToAccount(
       branch: { select: { dispatch_contact_name: true, dispatch_phone: true } },
     },
   });
-  return rows.map(({ location: { name, address, customer, latitude, longitude, ...site }, branch: dispatch, workflow, scheduled_at, status, execution, photos, checklist_items, ...visit }) => visibleAssignment(user, {
+  return rows.map(({ location: { name, address, customer, latitude, longitude, ...site }, branch: dispatch, workflow, scheduled_at, status, execution, photos, assignees, rescheduleRequests, checklist_items, ...visit }) => visibleAssignment(user, {
     ...visit,
     scheduled_at: scheduled_at.toISOString(),
     status: status as VisitStatus,
@@ -98,6 +103,8 @@ export async function assignedToAccount(
     site,
     dispatch,
     checklist_items: checklist_items as unknown as ChecklistItem[],
+    additional_employees: assignees.map(({ employee_id, employee }) => ({ id: employee_id, name: employee.name })),
+    ...(rescheduleRequests[0] && { reschedule_request: { ...rescheduleRequests[0], status: rescheduleRequests[0].status as "Pending" | "Suggested", proposed_scheduled_at: rescheduleRequests[0].proposed_scheduled_at.toISOString() } }),
     workflow: workflow.name,
   }));
   };
@@ -127,12 +134,13 @@ async function loadVisits(db: Database, user: User, where: Prisma.VisitWhereInpu
           customer: { select: { id: true, name: true } },
         },
       },
-      employee: { select: { name: true } },
+      employee: { select: { name: true, status: true } },
+      assignees: { select: { employee_id: true, employee: { select: { name: true, status: true } } }, orderBy: { employee_id: "asc" } },
       workflow: { select: { name: true } },
       branch: { select: { name: true } },
     },
   });
-  return rows.map(({ location: { name, address, customer, ...site }, employee, workflow, branch, checklist_items, ...visit }) => visibleSite(user, {
+  return rows.map(({ location: { name, address, customer, ...site }, employee, workflow, branch, assignees, checklist_items, ...visit }) => visibleSite(user, {
     ...visit,
     scheduled_at: visit.scheduled_at.toISOString(),
     status: visit.status as VisitStatus,
@@ -145,9 +153,12 @@ async function loadVisits(db: Database, user: User, where: Prisma.VisitWhereInpu
     employee: employee.name,
     workflow: workflow.name,
     branch: branch.name,
+    additional_employees: assignees.map(({ employee_id, employee }) => ({ id: employee_id, name: employee.name })),
+    ...(visit.status === "Scheduled" && (employee.status === "Inactive" || assignees.some(({ employee }) => employee.status === "Inactive")) && { assignment_attention: "Employee inactive" as const }),
   }));
 }
 export async function report(db: Database, user: User): Promise<VisitReportRow[]> {
+  const canViewGps = hasField(user, "visitGps");
   const rows = await db.visit.findMany({
     where: workspaceScope(user),
     orderBy: [{ scheduled_at: "asc" }, { id: "asc" }],
@@ -157,7 +168,7 @@ export async function report(db: Database, user: User): Promise<VisitReportRow[]
       employee: { select: { name: true } },
       workflow: { select: { name: true } },
       location: { select: {
-        name: true, address: true,
+        name: true, address: true, latitude: true, longitude: true,
         customer: { select: { id: true, name: true, category: hasSection(user, "customers") } },
       } },
     },
@@ -165,6 +176,7 @@ export async function report(db: Database, user: User): Promise<VisitReportRow[]
   return rows.map(({ scheduled_at, status, employee, workflow, location, ...row }) => ({
     ...row, scheduled_at: scheduled_at.toISOString(), status: status as VisitStatus,
     employee: employee.name, workflow: workflow.name, address: location.address, location: location.name,
+    latitude: canViewGps ? location.latitude : null, longitude: canViewGps ? location.longitude : null,
     customer_id: location.customer.id, customer: location.customer.name, customer_category: location.customer.category ?? "",
   }));
 }
@@ -208,11 +220,23 @@ export async function overlap(
   exclude: number,
 ) {
   const [row] = await db.$queryRaw<{ id: number }[]>`
-    select id from fieldvisit.visits where org_id=${user.org_id} and employee_id=${employee} and id<>${exclude}
-    and status in ('Scheduled','In progress') and scheduled_at < ${at}::timestamptz + ${duration}::int * interval '1 minute'
-    and scheduled_at + duration * interval '1 minute' > ${at}::timestamptz limit 1
+    select v.id from fieldvisit.visits v
+    where v.org_id=${user.org_id} and v.id<>${exclude}
+      and (v.employee_id=${employee} or exists (
+        select 1 from fieldvisit.visit_assignees a
+        where a.org_id=v.org_id and a.visit_id=v.id and a.employee_id=${employee}
+      ))
+      and v.status in ('Scheduled','In progress')
+      and v.scheduled_at < ${at}::timestamptz + ${duration}::int * interval '1 minute'
+      and v.scheduled_at + v.duration * interval '1 minute' > ${at}::timestamptz limit 1
   `;
   return row;
+}
+export async function additionalAssigneeIds(db: Database, orgId: number, visitId: number) {
+  const rows = await db.visitAssignee.findMany({
+    where: { org_id: orgId, visit_id: visitId }, select: { employee_id: true },
+  });
+  return rows.map((row) => row.employee_id);
 }
 export async function recurringTime(
   db: Database,
@@ -250,6 +274,7 @@ interface Assignment {
   instructions: string;
   workOrderReference: string;
   previousVisit?: number;
+  additionalEmployees?: number[];
 }
 export const insert = (db: Database, user: User, visit: Assignment) =>
   db.visit.create({
@@ -269,6 +294,7 @@ export const insert = (db: Database, user: User, visit: Assignment) =>
       instructions: visit.instructions,
       work_order_reference: visit.workOrderReference,
       previous_visit_id: visit.previousVisit,
+      ...(visit.additionalEmployees?.length && { assignees: { createMany: { data: visit.additionalEmployees.map((employee_id) => ({ employee_id })) } } }),
     },
     select: { id: true },
   });

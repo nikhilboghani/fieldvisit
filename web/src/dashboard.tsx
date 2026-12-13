@@ -50,7 +50,7 @@ export function Empty({
     </div>
   );
 }
-type VisitTableRow = Pick<Visit, "id" | "customer" | "address" | "work_order_reference" | "employee_id" | "employee" | "scheduled_at" | "workflow" | "status" | "checklist_exception" | "verification">;
+type VisitTableRow = Pick<Visit, "id" | "customer" | "address" | "work_order_reference" | "employee_id" | "employee" | "scheduled_at" | "workflow" | "status" | "checklist_exception" | "verification" | "assignment_attention">;
 
 export function VisitTable<Row extends VisitTableRow>({
   rows,
@@ -59,6 +59,8 @@ export function VisitTable<Row extends VisitTableRow>({
   short = false,
   filterKey = "",
   firstNumber = 1,
+  selectedIds,
+  toggleSelected,
 }: {
   rows: Row[];
   user: SessionUser;
@@ -66,6 +68,8 @@ export function VisitTable<Row extends VisitTableRow>({
   short?: boolean;
   filterKey?: string;
   firstNumber?: number;
+  selectedIds?: Set<number>;
+  toggleSelected?: (id: number) => void;
 }) {
   const page = useLocalPage(rows, filterKey);
   if (!rows.length)
@@ -76,6 +80,7 @@ export function VisitTable<Row extends VisitTableRow>({
         <thead>
           <tr>
             <RowNumberHeading />
+            {toggleSelected && <th>Select</th>}
             <th>Customer / Location</th>
             <th>Assigned to</th>
             <th>Scheduled</th>
@@ -88,6 +93,7 @@ export function VisitTable<Row extends VisitTableRow>({
           {page.items.map((v, index) => (
             <tr key={v.id}>
               <RowNumber value={firstNumber - 1 + rowNumber(index, page.controls)} />
+              {toggleSelected && <td><input type="checkbox" aria-label={`Select visit ${v.id}`} checked={selectedIds?.has(v.id) ?? false} onChange={() => toggleSelected(v.id)} /></td>}
               <td>
                 {onVisit ? <button className="text-row" onClick={() => onVisit(v)}>
                   {v.customer}
@@ -123,6 +129,7 @@ export function VisitTable<Row extends VisitTableRow>({
               {!short && <td>{v.workflow}</td>}
               <td>
                 <Badge>{v.status}</Badge>
+                {v.assignment_attention && <span className="cell-sub">Needs reassignment: employee inactive</span>}
                 {v.verification === "Location pending review" && <span className="cell-sub">Site pin pending review</span>}
                 {v.checklist_exception && <span className="cell-sub">Reading outside expected range</span>}
               </td>

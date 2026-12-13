@@ -5,6 +5,7 @@ import { Field, Pick } from "../../forms";
 
 const answerTypes: [ChecklistKind, string][] = [
   ["check", "Task completed"], ["yes_no", "Yes or no"], ["text", "Text answer"], ["number", "Numeric reading"],
+  ["select", "Single selection"], ["multi_select", "Multiple selection"], ["date", "Date"],
 ];
 
 export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; change: (items: ChecklistItem[]) => void }) {
@@ -21,8 +22,9 @@ export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; cha
       <p>Choose what technicians must record. Expected ranges flag unusual readings for review.</p>
       {items.map((item, index) => {
         const referenced = items.some((later) => later.when?.item === index);
-        const earlier = items.slice(0, index).flatMap((question, itemIndex): [number, string][] => question.kind === "yes_no"
-          ? [[itemIndex, `${itemIndex + 1}. ${question.label || "Untitled question"}`]] : []);
+        const earlier = items.slice(0, index).flatMap((question, itemIndex): [number, string][] =>
+          ["yes_no", "select", "multi_select"].includes(question.kind)
+            ? [[itemIndex, `${itemIndex + 1}. ${question.label || "Untitled question"}`]] : []);
         return (
         <fieldset key={index} className="checklist-item">
           <legend>Item {index + 1}</legend>
@@ -34,6 +36,8 @@ export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; cha
             <input type="checkbox" checked={item.required} onChange={(event) => update(index, { required: event.target.checked })} />
             Required for successful completion
           </label>
+          <Pick label="Evidence requirement" options={[["none", "No additional evidence"], ["photo", "Require a photo"], ["attachment", "Require a document"]]}
+            value={item.evidence ?? "none"} onChange={(event) => update(index, { evidence: event.target.value === "photo" || event.target.value === "attachment" ? event.target.value : undefined })} />
           {item.kind === "number" && (
             <>
               <Field label="Unit (optional)" name={`checklist_unit_${index}`} placeholder="e.g. bar" maxLength={20} wide
@@ -46,15 +50,27 @@ export function ChecklistEditor({ items, change }: { items: ChecklistItem[]; cha
                 onChange={(event) => update(index, { max: event.target.value === "" ? undefined : event.target.valueAsNumber })} />
             </>
           )}
+          {(item.kind === "select" || item.kind === "multi_select") && <Field
+            label="Answer options (comma-separated)" name={`checklist_options_${index}`} wide
+            value={(item.options ?? []).join(", ")}
+            placeholder="e.g. Good, Needs attention, Not applicable"
+            onChange={(event) => update(index, { options: event.target.value.split(",").map((option) => option.trim()).filter(Boolean) })}
+            maxLength={2000} required
+          />}
           {earlier.length > 0 && (
             <>
               <Pick label="Show when" name={`checklist_when_${index}`} wide={!item.when}
                 first="Always show" options={earlier} value={item.when?.item ?? ""}
                 onChange={(event) => update(index, { when: event.target.value === "" ? undefined
                   : { item: Number(event.target.value), answer: item.when?.answer ?? true } })} />
-              {item.when && <Pick label="Answer is" options={[["yes", "Yes"], ["no", "No"]]}
-                value={item.when.answer ? "yes" : "no"}
-                onChange={(event) => update(index, { when: { item: item.when!.item, answer: event.target.value === "yes" } })} />}
+              {item.when && (() => {
+                const source = items[item.when.item];
+                const options: [string, string][] = source?.kind === "yes_no" ? [["yes", "Yes"], ["no", "No"]] : (source?.options ?? []).map((option) => [option, option]);
+                const value = source?.kind === "yes_no" ? (item.when.answer ? "yes" : "no") : String(item.when.answer);
+                return <Pick label={source?.kind === "multi_select" ? "Contains answer" : "Answer is"} options={options}
+                  value={value}
+                  onChange={(event) => update(index, { when: { item: item.when!.item, answer: source?.kind === "yes_no" ? event.target.value === "yes" : event.target.value } })} />;
+              })()}
             </>
           )}
           {referenced && <p className="muted wide">Another item depends on this answer. Change that condition before removing this question.</p>}

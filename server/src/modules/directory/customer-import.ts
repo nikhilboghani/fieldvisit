@@ -1,5 +1,7 @@
 import { parse } from "csv-parse/sync";
 import type { CustomerImportPreview } from "@fieldvisit/contracts";
+import type { CustomerImportRecord } from "@fieldvisit/contracts";
+import type { Prisma } from "../../generated/prisma/client.js";
 import { transaction } from "../../db.js";
 import { email, fieldError, HttpError, int, str, validateField, type User } from "../../http.js";
 import { coordinate, directoryCode, phoneNumber } from "./directory.service.js";
@@ -44,7 +46,7 @@ export function importCustomers(user: User, body: Record<string, unknown>): Prom
   }
   const branchId = validateField("branch_id", () => int(body.branch_id, "Branch"));
   return transaction(async (db) => {
-    await directory.find(db, "branches", branchId, user, body.confirm === true);
+    const branch = await directory.find(db, "branches", branchId, user, body.confirm === true);
     const existing = await db.customer.findMany({ where: { org_id: user.org_id }, select: { name: true, branch_id: true, customer_code: true } });
     const seenNames = new Set(existing.filter((row) => row.branch_id === branchId).map((row) => normalize(row.name)));
     const seenCodes = new Set(existing.map((row) => row.customer_code).filter(Boolean));
@@ -86,7 +88,20 @@ export function importCustomers(user: User, body: Record<string, unknown>): Prom
       return { line, name, customer_code, category, contact, email: addressEmail, phone, address, location, latitude, longitude, site, errors };
     });
     const preview = prepared.map(({ line, name, location, errors }) => ({ line, name, location, errors }));
-    if (body.confirm !== true || prepared.some((row) => row.errors.length)) return { imported: 0, rows: preview };
+    const failed = prepared.filter((row) => row.errors.length).length;
+    const importRow = await db.customerImport.create({
+      data: {
+        org_id: user.org_id,
+        requested_by: user.id,
+        branch_id: branch.id,
+        status: body.confirm === true && failed ? "Failed" : body.confirm === true ? "Completed" : "Preview",
+        imported_count: 0,
+        failed_count: failed,
+        rows: preview as unknown as Prisma.InputJsonValue,
+      },
+      select: { id: true },
+    });
+    if (body.confirm !== true || failed) return { imported: 0, import_id: importRow.id, status: failed ? "Failed" : "Preview", rows: preview };
     const created = await db.customer.createManyAndReturn({
       data: prepared.map(({ name, customer_code, category, contact, email, phone }) => ({ org_id: user.org_id, branch_id: branchId, name, customer_code, category, contact, email, phone })),
       select: { id: true, name: true, customer_code: true },
@@ -101,6 +116,24 @@ export function importCustomers(user: User, body: Record<string, unknown>): Prom
       })),
       });
     }
-    return { imported: created.length, rows: preview };
+    await db.customerImport.update({ where: { id: importRow.id, org_id: user.org_id }, data: { imported_count: created.length } });
+    return { imported: created.length, import_id: importRow.id, status: "Completed", rows: preview };
+  }, user.org_id);
+}
+
+export function listCustomerImports(user: User): Promise<CustomerImportRecord[]> {
+  requireSection(user, "customers", "import");
+  return transaction(async (db) => {
+    const rows = await db.customerImport.findMany({
+      where: { org_id: user.org_id, ...(user.branch_id === null ? {} : { branch_id: user.branch_id }) },
+      orderBy: [{ created_at: "desc" }, { id: "desc" }],
+      take: 50,
+      include: { branch: { select: { name: true } } },
+    });
+    return rows.map((row) => ({
+      id: row.id, branch_id: row.branch_id, branch: row.branch.name,
+      status: row.status as CustomerImportRecord["status"], imported: row.imported_count,
+      failed: row.failed_count, created_at: row.created_at.toISOString(),
+    }));
   }, user.org_id);
 }

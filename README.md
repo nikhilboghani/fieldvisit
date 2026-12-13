@@ -18,7 +18,9 @@ In a trusted local shell or `server/.env`, provide the Supabase project URL as `
 
 Run `npm run setup:supabase` at the repository root. It applies the FieldVisit SQL migrations, creates and verifies the restricted runtime role, and writes the frontend and API environment files. If the runtime role already exists, supply its current `DATABASE_URL`; the setup command preserves its password.
 
-Set `SUPABASE_ACCESS_TOKEN` to let the same command configure Supabase Auth, including the app redirect and email confirmation and recovery templates. Set `APP_ORIGIN` to the frontend's origin. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to configure Google, with the Supabase `/auth/v1/callback` registered in Google Cloud. Supply `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL` to configure your mail provider. Keep the administrator URL, the management token, and provider secrets local. [Supabase Auth configuration API](https://supabase.com/docs/reference/api/v1-update-auth-service-config)
+Set `SUPABASE_ACCESS_TOKEN` to let the same command configure Supabase Auth, including the app redirect and email confirmation and recovery templates. Set `APP_ORIGIN` to the frontend's origin. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to configure Google, with the Supabase `/auth/v1/callback` registered in Google Cloud. Supply `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL` to configure your mail provider. To deliver customer acknowledgement codes by SMS, set `SMS_PROVIDER=twilio`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`; without these, FieldVisit uses the secure manual handoff. Keep the administrator URL, the management token, and provider secrets local. [Supabase Auth configuration API](https://supabase.com/docs/reference/api/v1-update-auth-service-config)
+
+For payment-provider reconciliation, configure `STRIPE_WEBHOOK_SECRET` and include the workspace `organization_id` in the Stripe object metadata. Send Stripe events to `/api/billing/webhook`; duplicate events are ignored and payment failures update the auditable billing ledger.
 
 If you apply migrations from the Supabase dashboard, run the files in [server/supabase/migrations](server/supabase/migrations) in order and then apply [the runtime role grants](server/supabase/runtime-role.sql). Set a strong password on `fieldvisit_app` and use that role in `DATABASE_URL`. For an existing project, apply only the migrations it has not run yet.
 
@@ -47,6 +49,8 @@ Run `npm run seed:admin` from the repository root. An already linked FieldVisit 
 
 ## Source layout
 
+The canonical product workflow, role ownership, visit state transitions, handoff checks, and pending implementation gates are documented in [WORKFLOW.md](WORKFLOW.md). Use it as the shared contract when changing product behavior.
+
 - `web/` owns the React source, Vite config, Cloudflare proxy, and frontend environment. Its build output is `web/dist/`.
 - `server/` owns the Express API, PostgreSQL migrations, and integration tests. API modules separate routes, controllers, business logic, and Prisma repositories. Its build output is `server/dist/`.
 - `shared/` contains the API contracts and phone validation used by the web and server workspaces.
@@ -70,6 +74,12 @@ npm run --silent sbom
 
 The integration test starts an isolated local PostgreSQL instance and a mock Google identity endpoint. It checks tenant and branch isolation, scoped invitations, schedules, conflicts, checklist history, and audit records without using hosted credentials.
 
+Run `npm run test:browser --workspace @fieldvisit/server` for the signed-in browser workflow. It builds the web app and uses the same isolated database with test accounts. The test uses installed Microsoft Edge on Windows. Set `FIELDVISIT_BROWSER_EXECUTABLE` to a Chromium-based browser executable to use another installation.
+
+Use `GET /api/ready` for deployment health checks. It returns 503 until the runtime role and migration markers pass and Auth is configured. `GET /api/health` reports whether the API process responds.
+
+For paid workspaces, Billing opens the Stripe customer portal for plan and payment-method changes. Enable those features and the intended price IDs in the Stripe portal configuration. FieldVisit applies changes after signed webhook confirmation. Checkout uses payment-confirmed events, including asynchronous payment success for delayed methods.
+
 The SBOM command emits CycloneDX JSON for the runtime npm dependency tree. Keep the output with the release commit.
 
 Express can serve the built React files from `web/dist/` and the API from the same address. When using that mode, set `APP_ORIGIN` to the browser-facing HTTPS origin in production.
@@ -92,7 +102,7 @@ Apply the technician access migration before running the updated API. In **Emplo
 2. In **Customers**, choose **Add location** and enter a name. Search in the street address field or select **Find entrance on map** and use the search box above the map. Selecting a result fills the address and moves the map to the result. Confirm or adjust the entrance before saving. Local development can search through the rate-limited Photon demo without a key. Set `GEOAPIFY_API_KEY` in the API environment for production address suggestions. Manual addresses, map picks, and shared map links are also supported. You can add a location from **Schedule a visit**. If the pin stays unset, review the technician’s first-arrival suggestion in **Visits → Needs review**.
 3. In **My visits**, the field employee opens the assignment, allows GPS, checks in, and can record when work starts. If GPS cannot verify the reading, they can record a reason for manager review. Checkout records a second location reading. Checklist answers and notes can be restored in the same browser tab if saving is interrupted.
 4. The employee selects an outcome, adds work notes, records the confirming customer’s name or a reason confirmation was unavailable, and submits. Visit types can require a photo or a captured customer signature. Successful visits require the configured mandatory checklist answers. Record actual readings, including values outside the expected range. Those values appear in the review and exception report. Outcomes other than successful completion require a reason. A technician can suggest a follow-up action and due date for the manager to confirm. Photos accept JPEG, PNG, and WebP up to 5 MB each, with up to eight photos per visit. Photo and signature access follows the visit’s permissions.
-5. In **Visits**, select **Needs review** to inspect the record and approve, reject, request a correction, or flag it for investigation. The employee sees the decision in **My visits**. A correction can be resubmitted with the existing GPS records. Approved visits are locked. For a scheduled visit that never began, select **Mark missed** after the visit window ends. Rescheduling it creates a replacement and preserves the original history.
+5. In **Visits**, select **Needs review** to inspect the record and approve, reject, request a correction, or flag it for investigation. The employee sees the decision in **My visits**. A correction can be resubmitted with the existing GPS records. Approved visits are locked. An overdue reminder leaves the assignment open. If the employee did not arrive, select **Mark missed** after the visit window and grace period end. Rescheduling a missed visit creates a replacement and preserves the original history.
 
 The application owner uses **Platform admin** to browse companies, accounts, directory records, and visit history across workspaces. Opening a customer workspace or its visit records writes an audit entry. Company owners and managers continue to use their own workspace views.
 
@@ -106,7 +116,7 @@ The notification bell shows assignments, scheduling changes, submissions, and re
 
 Open an approved visit and select **Service report** to print or save a customer PDF with the approved checklist, allowed photos, and acknowledgement. Open a completed visit and select **Schedule return visit** to book the original site and carry over the technician’s handoff. Both visit records link to one another.
 
-Offline GPS and evidence sync, SMS and OTP flows, automated reminders, payment subscriptions, organization data retention controls, and the remaining commercial-release requirements in [the PRD](prd.md) are later work.
+External scheduled-report delivery, legal-preservation policy, and the remaining commercial-release requirements in [the PRD](prd.md) are later work. Subscription enforcement, owner billing cancellation/resumption, provider-backed Stripe checkout, signed Stripe payment-event reconciliation, provider invoice history, bounded payment retries, configurable failed-payment grace enforcement, platform seller-health metrics, controlled deletion with a seven-day confirmation window, visit actions, photo/document evidence, signatures, and provider-backed customer OTP delivery are available; offline GPS captures are visibly pending server validation, while in-app reminders, retention controls, scoped operational reports, scheduled CSV exports, and the visit map are available.
 
 ### Workflow review against the PRD
 
@@ -117,5 +127,5 @@ Offline GPS and evidence sync, SMS and OTP flows, automated reminders, payment s
 | Customers and locations | Customer codes and categories, multi-site history, CSV preview, GPS coordinates, operating-hours guidance, inactive sites | Spreadsheet import and enforcement of structured booking hours |
 | Visit types, scheduling, and calendar | Default priority and instructions, required or optional checks, yes/no, text and numeric readings, conditional questions, recurring visits, work order references, conflict checks | Per-question evidence, selection lists, and configurable arrival windows |
 | Field visits and evidence | GPS and exceptions, separate work start, actual readings, photos, signatures, outcome reasons and follow-up requests | Full offline execution and synchronization, OTP acknowledgement |
-| Review, exceptions, and follow-ups | Review queue, correction history, out-of-range flags, manual missed visit handling, technician-to-manager handoff, and linked return visits | Automated missed-visit handling and staff assignment for follow-up tasks outside a visit |
-| Reports, notifications, and platform | Approved service reports for print or PDF, category and exception filters, CSV, in-app updates, cross-workspace admin audit | Scheduled reminders, notification preferences, map view, billing and retention controls |
+| Review, exceptions, and follow-ups | Review queue, correction history, out-of-range flags, overdue reminders, dispatcher-confirmed missed visits, technician-to-manager handoff, and linked return visits | Staff assignment for follow-up tasks outside a visit |
+| Reports, notifications, and platform | Approved service reports for print or PDF, category and exception filters, CSV, scoped visit map, scheduled CSV exports, in-app updates, cross-workspace admin audit | External scheduled delivery, notification preferences, billing and external delivery |

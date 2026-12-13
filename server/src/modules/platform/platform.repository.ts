@@ -9,18 +9,34 @@ const organizationFields = {
   id: true,
   name: true,
   timezone: true,
+  subscription_plan: true,
+  subscription_status: true,
+  trial_ends_at: true,
+  subscription_renews_at: true,
   _count: {
     select: {
       members: { where: { subject: { not: null }, disabled_at: null } },
     },
   },
 } as const;
-const toOrganization = ({
-  _count,
-  ...row
-}: Omit<PlatformOrganization, "active_accounts"> & {
+type OrganizationRow = {
+  id: number;
+  name: string;
+  timezone: string;
+  subscription_plan: string;
+  subscription_status: string;
+  trial_ends_at: Date | null;
+  subscription_renews_at: Date | null;
   _count: { members: number };
-}): PlatformOrganization => ({ ...row, active_accounts: _count.members });
+};
+const toOrganization = ({ _count, ...row }: OrganizationRow): PlatformOrganization => ({
+  ...row,
+  subscription_plan: row.subscription_plan as PlatformOrganization["subscription_plan"],
+  subscription_status: row.subscription_status as PlatformOrganization["subscription_status"],
+  trial_ends_at: row.trial_ends_at instanceof Date ? row.trial_ends_at.toISOString() : row.trial_ends_at,
+  subscription_renews_at: row.subscription_renews_at instanceof Date ? row.subscription_renews_at.toISOString() : row.subscription_renews_at,
+  active_accounts: _count.members,
+});
 export async function listOrganizations(db: Database) {
   const rows = await db.organization.findMany({
     select: organizationFields,
@@ -42,6 +58,27 @@ export async function usage(db: Database, org_id: number) {
     employees: await db.employee.count({ where }),
     customers: await db.customer.count({ where }),
     visits: await db.visit.count({ where }),
+  };
+}
+const planMrrMinor: Record<string, number> = { starter: 99_900, growth: 249_900, scale: 499_900 };
+export async function metrics(db: Database, org_id: number) {
+  const [organization, activeEmployees, recentVisits, dailyEmployees, failedPayments] = await Promise.all([
+    db.organization.findUniqueOrThrow({ where: { id: org_id }, select: { subscription_plan: true, subscription_status: true } }),
+    db.employee.count({ where: { org_id, status: "Active" } }),
+    db.visit.findMany({ where: { org_id, scheduled_at: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } }, select: { status: true, outcome: true, review: true, employee_id: true } }),
+    db.visit.findMany({ where: { org_id, scheduled_at: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }, status: { not: "Cancelled" } }, distinct: ["employee_id"], select: { employee_id: true } }),
+    db.billingEvent.count({ where: { org_id, kind: "payment_failed", occurred_at: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } }),
+  ]);
+  const completed = recentVisits.filter((visit) => visit.status === "Completed").length;
+  return {
+    active_employees: activeEmployees,
+    daily_active_employees: dailyEmployees.length,
+    visits_last_30_days: recentVisits.length,
+    completion_rate: recentVisits.length ? Math.round(completed / recentVisits.length * 100) : 0,
+    missed_visits: recentVisits.filter((visit) => visit.status === "Missed").length,
+    exceptions: recentVisits.filter((visit) => visit.status === "Missed" || visit.review === "Investigating" || (visit.outcome !== null && visit.outcome !== "Successfully completed")).length,
+    mrr_minor: organization.subscription_status === "active" ? planMrrMinor[organization.subscription_plan] ?? 0 : 0,
+    payment_failures_30_days: failedPayments,
   };
 }
 export async function visitStatuses(db: Database, org_id: number) {

@@ -19,7 +19,8 @@ import { PlatformAdmin } from "../features/platform/platform-admin";
 import { CustomerDetail, Directory, entityPages } from "../features/directory/directory";
 import { Calendar, Visits } from "../features/visits/pages";
 import { Assignments } from "../features/visits/assignments";
-import { clearVisitDrafts } from "../features/visits/visit-draft";
+import { clearVisitDrafts, flushVisitActions, visitSyncEvent } from "../features/visits/visit-draft";
+import { evidenceUploadPath, flushEvidence, retryEvidenceSyncEvent, type OfflineEvidence } from "../features/visits/offline-evidence";
 import { Notifications } from "../components/notifications";
 import { Followups, Reports } from "../features/workspace/pages";
 import { WorkspaceSettings } from "../features/workspace/settings";
@@ -122,6 +123,45 @@ export function App() {
     };
   }, []);
   useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) return;
+    let syncing = false;
+    const sendEvidence = (item: OfflineEvidence) =>
+      api<void>(evidenceUploadPath(item.visitId, item.kind, item.source, item.id), "POST", item.blob);
+    const sync = () => {
+      if (syncing) return;
+      syncing = true;
+      let evidenceSent = 0;
+      let evidenceFailed = 0;
+      const syncEvidence = async (visitId?: number) => {
+        const result = await flushEvidence(userId, sendEvidence, visitId);
+        evidenceSent += result.sent;
+        evidenceFailed += result.failed;
+        return result;
+      };
+      void flushVisitActions(userId, async (item) => {
+        if (item.action === "submit") {
+          const evidence = await syncEvidence(item.visitId);
+          if (evidence.pending) throw new Error("Synchronize the visit evidence before submitting.");
+        }
+        return api<{ version?: number }>(`/assignments/${item.visitId}`, "PATCH", item.body);
+      }).then(async (actions) => {
+        await syncEvidence();
+        if (actions.sent || evidenceSent || (evidenceFailed && navigator.onLine)) {
+          window.dispatchEvent(new Event(visitSyncEvent));
+          if ((actions.sent || evidenceSent) && session.user?.role !== "technician") void refresh().catch(() => {});
+        }
+      }).catch(() => {}).finally(() => { syncing = false; });
+    };
+    sync();
+    window.addEventListener("online", sync);
+    window.addEventListener(retryEvidenceSyncEvent, sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener(retryEvidenceSyncEvent, sync);
+    };
+  }, [session?.user?.id]);
+  useEffect(() => {
     activePath.current = location.pathname;
     setModal(null);
     setMenu(false);
@@ -138,7 +178,7 @@ export function App() {
   }, [location.pathname]);
   useEffect(() => {
     if (!message) return;
-    const timer = setTimeout(() => setMessage(""), 3000);
+    const timer = setTimeout(() => setMessage(""), message.startsWith("Saved with warning:") ? 9000 : 3000);
     return () => clearTimeout(timer);
   }, [message]);
   function navigate(target: Page, options: Filters = {}) {
@@ -181,7 +221,7 @@ export function App() {
     onSaved?: (id: number, snapshot?: Workspace) => void,
   ) {
     const generation = sessionGeneration.current;
-    const result = await api<{ invitation?: string; id?: number; ids?: number[] }>(
+    const result = await api<{ invitation?: string; id?: number; ids?: number[]; warnings?: string[] }>(
       path,
       method,
       body,
@@ -195,7 +235,7 @@ export function App() {
           void go(visitPath(result.id), { replace: true, state: location.state });
       }
     }
-    setMessage("Changes saved.");
+    setMessage(result.warnings?.length ? `Saved with warning: ${result.warnings.join(" ")}` : "Changes saved.");
     let snapshot: Workspace | undefined;
     try {
       if (session?.user?.role === "technician")
@@ -438,7 +478,12 @@ export function App() {
             />
           )}
           {page === "followups" && (
-            <Followups data={data} open={open} save={save} onVisit={onVisit} />
+            <Followups data={data} open={open} save={save} onVisit={onVisit}
+              onSchedule={canSchedule ? (followup, visit) => setModal({
+                kind: "newVisit", locationId: visit.location_id, returnFrom: visit, followupId: followup.id,
+                prefill: followup.due >= currentDay(data.user) ? followup.due : undefined,
+                returnInstructions: followup.action,
+              }) : undefined} />
           )}
           {page === "reports" && <Reports data={data} onVisit={onVisit} />}
           {page === "settings" && setting && (
@@ -461,6 +506,7 @@ export function App() {
           initialLocationId={modal.locationId}
           returnFrom={modal.returnFrom}
           returnInstructions={modal.returnInstructions}
+          followupId={modal.followupId}
         />
       )}
       {!modal && requested.kind === "visit" && selectedVisit && canViewVisits && (
@@ -471,11 +517,14 @@ export function App() {
           close={closeVisit}
           save={save}
           onRelatedVisit={onVisit}
-          scheduleReturn={canSchedule ? (visit, request) => setModal({
-            kind: "newVisit", locationId: visit.location_id, returnFrom: visit,
-            prefill: request && request.due > currentDay(data.user) ? request.due : undefined,
-            returnInstructions: request?.action,
-          }) : undefined}
+          scheduleReturn={canSchedule ? (visit, request) => {
+            const followupId = request && data.followups.find((followup) => followup.visit_id === visit.id && followup.action === request.action && followup.due === request.due)?.id;
+            setModal({
+              kind: "newVisit", locationId: visit.location_id, returnFrom: visit, followupId,
+              prefill: request && request.due > currentDay(data.user) ? request.due : undefined,
+              returnInstructions: request?.action,
+            });
+          } : undefined}
           openFollowup={(request) => open("followups", {
             visit_id: selectedVisit.id, followup_action: request?.action, followup_due: request?.due,
           })}

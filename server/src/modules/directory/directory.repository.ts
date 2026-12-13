@@ -34,7 +34,11 @@ async function findRows<K extends EntityKind>(
       break;
     case "employees":
       rows = await db.employee.findMany({
-        where: { ...where, branch_id: branch },
+        where: { ...where, branchAccess: branch === undefined ? undefined : { some: { branch_id: branch } } },
+        include: {
+          reporting_manager: { select: { id: true, name: true, role: true, branch_id: true } },
+          branchAccess: { select: { branch_id: true } },
+        },
         ...options,
       });
       break;
@@ -56,6 +60,13 @@ async function findRows<K extends EntityKind>(
     case "workflows":
       rows = await db.workflow.findMany({ where, ...options });
       break;
+  }
+  if (kind === "employees") {
+    const employeeRows = rows as (DirectoryRows["employees"] & { branchAccess: { branch_id: number }[] })[];
+    return employeeRows.map(({ branchAccess, ...employee }) => ({
+      ...employee,
+      authorized_branch_ids: [...new Set([employee.branch_id, ...branchAccess.map(({ branch_id }) => branch_id)])],
+    })) as DirectoryRows[K][];
   }
   return rows as DirectoryRows[K][];
 }
@@ -91,9 +102,12 @@ export function save(db: Database, user: User, record: Write, id?: number) {
         ? db.branch.update({ where, data: record.data, select })
         : db.branch.create({ data: { ...record.data, org_id }, select });
     case "employees":
+      {
+      const { reporting_manager: _reportingManager, authorized_branch_ids: _authorizedBranches, ...employeeData } = record.data;
       return where
-        ? db.employee.update({ where, data: record.data, select })
-        : db.employee.create({ data: { ...record.data, org_id }, select });
+        ? db.employee.update({ where, data: employeeData, select })
+        : db.employee.create({ data: { ...employeeData, org_id }, select });
+      }
     case "customers":
       return where
         ? db.customer.update({ where, data: record.data, select })

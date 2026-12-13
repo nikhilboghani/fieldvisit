@@ -66,6 +66,8 @@ export async function authenticate(
         );
       }
       await accounts.claimAccount(db, invitation.id, identity.id);
+      await setTenant(db, invitation.org_id);
+      await accounts.recordInvitationAccepted(db, invitation.org_id, invitation.id, address);
       account = invitation;
     } else if (!account) {
       if (existing.some((item) => item.email === address)) {

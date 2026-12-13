@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Eye } from "lucide-react";
 import type {
   PlatformDetails,
+  PlatformMetrics,
   PlatformOrganization,
   VisitDetails,
 } from "@fieldvisit/contracts";
@@ -15,6 +16,7 @@ import { roleLabels } from "../auth/account-settings";
 
 export function PlatformAdmin() {
   const [workspaces, setWorkspaces] = useState<PlatformOrganization[]>([]);
+  const [metrics, setMetrics] = useState<PlatformMetrics | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -22,6 +24,7 @@ export function PlatformAdmin() {
   const [details, setDetails] = useState<PlatformDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [savingSubscription, setSavingSubscription] = useState(false);
   useEffect(() => {
     let active = true;
     api<PlatformOrganization[]>("/platform/organizations")
@@ -37,6 +40,9 @@ export function PlatformAdmin() {
     return () => {
       active = false;
     };
+  }, []);
+  useEffect(() => {
+    api<PlatformMetrics>("/platform/metrics").then(setMetrics).catch((err) => setError(errorText(err)));
   }, []);
   useEffect(() => {
     if (selected === null) return;
@@ -60,6 +66,19 @@ export function PlatformAdmin() {
     setError("");
     setPage(next);
   }
+  async function updateSubscription(plan: PlatformOrganization["subscription_plan"], status: PlatformOrganization["subscription_status"]) {
+    if (!details) return;
+    setSavingSubscription(true);
+    setError("");
+    try {
+      await api(`/platform/organizations/${details.workspace.id}/subscription`, "PATCH", { plan, status });
+      setDetails({ ...details, workspace: { ...details.workspace, subscription_plan: plan, subscription_status: status } });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSavingSubscription(false);
+    }
+  }
   return (
     <>
       <Header
@@ -71,6 +90,7 @@ export function PlatformAdmin() {
           {error}
         </p>
       )}
+      {metrics && <section className="panel"><div className="section-head"><div><h2>Seller health</h2><p>Platform-wide commercial and operational indicators. Customer evidence remains outside this summary.</p></div></div><div className="report-totals"><div><span>Active organizations</span><strong>{metrics.organizations.active}</strong></div><div><span>Monthly recurring revenue</span><strong>{(metrics.mrr_minor / 100).toLocaleString(undefined, { style: "currency", currency: "INR" })}</strong></div><div><span>Active employees</span><strong>{metrics.active_employees}</strong></div><div><span>Daily active employees</span><strong>{metrics.daily_active_employees}</strong></div><div><span>Visits / 30 days</span><strong>{metrics.visits_last_30_days}</strong></div><div><span>Completion rate</span><strong>{metrics.completion_rate}%</strong></div><div><span>Missed visits</span><strong>{metrics.missed_visits}</strong></div><div><span>Payment failures / 30 days</span><strong>{metrics.payment_failures_30_days}</strong></div></div></section>}
       <section className="panel">
         <div className="section-head">
           <h2>Workspaces</h2>
@@ -129,6 +149,22 @@ export function PlatformAdmin() {
         <section className="panel">
           <div className="section-head">
             <h2>{details.workspace.name}</h2>
+          </div>
+          <div className="panel-highlight">
+            <div>
+              <strong>Subscription</strong>
+              <p className="muted">Control access before onboarding or changing a customer plan.</p>
+            </div>
+            <div className="filter-actions">
+              <label>Plan <select value={details.workspace.subscription_plan} disabled={savingSubscription}
+                onChange={(event) => void updateSubscription(event.target.value as PlatformOrganization["subscription_plan"], details.workspace.subscription_status)}>
+                <option value="starter">Starter</option><option value="growth">Growth</option><option value="scale">Scale</option>
+              </select></label>
+              <label>Status <select value={details.workspace.subscription_status} disabled={savingSubscription}
+                onChange={(event) => void updateSubscription(details.workspace.subscription_plan, event.target.value as PlatformOrganization["subscription_status"])}>
+                <option value="trialing">Trialing</option><option value="active">Active</option><option value="past_due">Past due</option><option value="suspended">Suspended</option><option value="cancelled">Cancelled</option>
+              </select></label>
+            </div>
           </div>
           <table>
             <thead>

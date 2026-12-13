@@ -22,6 +22,10 @@ export function database(): PrismaClient {
   return client;
 }
 
+export async function disconnectDatabase() {
+  await client?.$disconnect();
+}
+
 export function setTenant(db: Database, orgId: number) {
   return db.$queryRaw`select set_config('fieldvisit.org_id', ${String(orgId)}, true)`;
 }

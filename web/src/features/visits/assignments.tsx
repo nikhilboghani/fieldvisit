@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Navigation, RefreshCw } from "lucide-react";
 import type { Assignment, SessionUser } from "@fieldvisit/contracts";
@@ -14,7 +14,7 @@ import { currentDay, errorText, formatTime } from "../../lib";
 import { VisitWork } from "./visit-work";
 import { SiteDetails } from "./site-details";
 import { RecordDetails } from "./record-details";
-import { visitDraftKey } from "./visit-draft";
+import { visitDraftKey, visitSyncEvent } from "./visit-draft";
 import { settingPaths } from "../../app/navigation";
 
 export function Assignments({
@@ -58,6 +58,12 @@ function AssignmentList({ user, standalone }: { user: SessionUser; standalone: b
   const today = currentDay(user);
   const [date, setDate] = useState(today);
   const results = useRemotePage<Assignment>("/assignments", date ? { date } : {});
+  const { reload } = results;
+  useEffect(() => {
+    const reloadAfterSync = () => void reload().catch(() => {});
+    window.addEventListener(visitSyncEvent, reloadAfterSync);
+    return () => window.removeEventListener(visitSyncEvent, reloadAfterSync);
+  }, [reload]);
   return (
       <section className={standalone ? "page" : undefined}>
         <Header title="My visits" description={user.organization}>
@@ -132,7 +138,7 @@ function AssignmentCard({ visit, number, user, refresh }: {
           </>
         )}
         {canWork ?
-          <VisitWork visit={visit} checklist={checklist} refresh={refresh} draftKey={visitDraftKey(user.id, visit.id)}
+          <VisitWork visit={visit} checklist={checklist} refresh={refresh} draftKey={visitDraftKey(user.id, visit.id)} userId={user.id}
             canRemovePhotos={hasSection(user, "assignments", "delete")} /> :
           <>
             <p className="muted">This role can view assignments. Visit actions require management access.</p>

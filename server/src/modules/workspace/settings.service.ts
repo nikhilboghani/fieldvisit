@@ -44,6 +44,34 @@ function profileValue(key: string, value: unknown, label: string, max: number) {
   return text;
 }
 
+const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+function workingDays(value: unknown): string[] {
+  const raw = str(value, "Working days", 40);
+  const result = [...new Set(raw.split(",").map((day) => day.trim()))];
+  if (!result.length || result.some((day) => !(week as readonly string[]).includes(day)))
+    throw new HttpError(400, "Working days must be comma-separated values such as Mon,Tue,Wed.");
+  return week.filter((day) => result.includes(day));
+}
+function clock(value: unknown, label: string): string {
+  const result = str(value, label, 5);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(result)) throw new HttpError(400, label + " is invalid.");
+  return result;
+}
+function workingHours(body: Record<string, unknown>) {
+  const start = validateField("working_hours_start", () => clock(body.working_hours_start, "Working-hours start"));
+  const end = validateField("working_hours_end", () => {
+    const value = clock(body.working_hours_end, "Working-hours end");
+    if (start >= value) throw new HttpError(400, "Working-hours end must be later than start.");
+    return value;
+  });
+  return { start, end };
+}
+
+const notificationKeys = ["assignment", "review", "reschedule", "reminder", "followup"] as const;
+function notificationPreferences(body: Record<string, unknown>) {
+  return Object.fromEntries(notificationKeys.map((key) => [`${key}`, body[`notification_${key}`] === true || body[`notification_${key}`] === "on"])) as Record<typeof notificationKeys[number], boolean>;
+}
+
 async function lockOrganization(db: Database, id: number) {
   await db.$queryRaw`select id from fieldvisit.organizations where id=${id} for update`;
 }
@@ -61,6 +89,30 @@ export function updateSettings(user: User, body: Record<string, unknown>) {
     }),
     ...(Object.hasOwn(body, "default_geofence_radius") && {
       default_geofence_radius: validateField("default_geofence_radius", () => int(body.default_geofence_radius, "Geofence radius", 5, 5000)),
+    }),
+    ...(Object.hasOwn(body, "early_checkin_minutes") && {
+      early_checkin_minutes: validateField("early_checkin_minutes", () => int(body.early_checkin_minutes, "Early check-in allowance", 0, 1440)),
+    }),
+    ...(Object.hasOwn(body, "late_grace_minutes") && {
+      late_grace_minutes: validateField("late_grace_minutes", () => int(body.late_grace_minutes, "Late arrival grace period", 0, 1440)),
+    }),
+    ...(Object.hasOwn(body, "approval_policy") && {
+      approval_policy: validateField("approval_policy", () => choose(body.approval_policy, ["Automatic approval", "Manager review"], "Approval policy")),
+    }),
+    ...(Object.hasOwn(body, "evidence_retention_days") && {
+      evidence_retention_days: validateField("evidence_retention_days", () => int(body.evidence_retention_days, "Evidence retention", 1, 36500)),
+    }),
+    ...(Object.hasOwn(body, "billing_grace_days") && {
+      billing_grace_days: validateField("billing_grace_days", () => int(body.billing_grace_days, "Billing grace period", 0, 90)),
+    }),
+    ...(Object.hasOwn(body, "working_days") && {
+      working_days: validateField("working_days", () => workingDays(body.working_days)),
+    }),
+    ...((Object.hasOwn(body, "working_hours_start") || Object.hasOwn(body, "working_hours_end")) && {
+      working_hours: workingHours(body),
+    }),
+    ...(Object.hasOwn(body, "notification_assignment") && {
+      notification_preferences: notificationPreferences(body),
     }),
   };
   return transaction(async (db) => {

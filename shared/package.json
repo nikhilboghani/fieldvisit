@@ -16,6 +16,10 @@
       "types": "./checklists.d.ts",
       "default": "./checklists.js"
     },
+    "./operating-window": {
+      "types": "./operating-window.d.ts",
+      "default": "./operating-window.js"
+    },
     "./permissions": {
       "types": "./permissions.d.ts",
       "default": "./permissions.js"

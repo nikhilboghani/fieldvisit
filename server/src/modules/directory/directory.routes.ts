@@ -6,6 +6,8 @@ export const directoryRoutes = Router();
 directoryRoutes.get("/locations/pin-search", searchAddress);
 directoryRoutes.get("/locations/pin-from-link", pinFromLink);
 directoryRoutes.post("/customers/import", controller.customerImport);
+directoryRoutes.get("/customers/imports", controller.customerImportHistory);
+directoryRoutes.get("/employees/:id/history", controller.history);
 for (const kind of [
   "branches",
   "employees",

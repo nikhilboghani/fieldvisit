@@ -1,8 +1,8 @@
 import type { ChecklistAnswers, ChecklistItem, Workflow } from "@fieldvisit/contracts";
 import { checklistVisible } from "@fieldvisit/contracts/checklists";
-import { choose, fieldError, str, validateField } from "../../http.js";
+import { calendarDate, choose, fieldError, str, validateField } from "../../http.js";
 
-const kinds = ["check", "yes_no", "text", "number"] as const;
+const kinds = ["check", "yes_no", "text", "number", "select", "multi_select", "date"] as const;
 const numeric = (value: unknown) => typeof value === "number" ? value
   : typeof value === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())
     ? Number(value) : NaN;
@@ -23,8 +23,15 @@ export function checklistTemplate(body: Record<string, unknown>, prior?: Workflo
     const label = validateField(name("label"), () => str(item.label, "Question or task", 150));
     const kind = validateField(name("kind"), () => choose(item.kind, kinds, "Answer type"));
     if (typeof item.required !== "boolean") throw fieldError(name("required"), "Choose whether an answer is required.");
+    const evidence = item.evidence == null || item.evidence === "none" ? undefined
+      : validateField(name("evidence"), () => choose(item.evidence, ["photo", "attachment"] as const, "Evidence requirement"));
     const when = checklistCondition(item.when, checklist_items, name("when"));
-    const base = { label, kind, required: item.required, ...(when && { when }) };
+    const base = { label, kind, required: item.required, ...(evidence && { evidence }), ...(when && { when }) };
+    if (kind === "select" || kind === "multi_select") {
+      const options = checklistOptions(item.options, name("options"));
+      checklist_items.push({ ...base, options });
+      continue;
+    }
     if (kind !== "number") {
       checklist_items.push(base);
       continue;
@@ -39,14 +46,25 @@ export function checklistTemplate(body: Record<string, unknown>, prior?: Workflo
   return { checklist: checklist_items.map((item) => item.label).join("\n"), checklist_items };
 }
 
+function checklistOptions(value: unknown, field: string) {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 20)
+    throw fieldError(field, "Add between 2 and 20 answer options.");
+  const options = value.map((option) => str(option, "Answer option", 100)).filter(Boolean);
+  if (options.length !== value.length || new Set(options.map((option) => option.toLowerCase())).size !== options.length)
+    throw fieldError(field, "Answer options must be unique and non-empty.");
+  return options;
+}
+
 function checklistCondition(value: unknown, earlier: ChecklistItem[], field: string) {
   if (value == null) return undefined;
   if (typeof value === "object" && "item" in value && "answer" in value &&
       typeof value.item === "number" && Number.isInteger(value.item) &&
-      earlier[value.item]?.kind === "yes_no" && typeof value.answer === "boolean") {
+      (earlier[value.item]?.kind === "yes_no" || earlier[value.item]?.kind === "select" || earlier[value.item]?.kind === "multi_select") &&
+      ((earlier[value.item]?.kind === "yes_no" && typeof value.answer === "boolean") ||
+       ((earlier[value.item]?.kind === "select" || earlier[value.item]?.kind === "multi_select") && typeof value.answer === "string" && earlier[value.item].options?.includes(value.answer)))) {
     return { item: value.item, answer: value.answer };
   }
-  throw fieldError(field, "Choose an earlier Yes or No item for this condition.");
+  throw fieldError(field, "Choose a valid answer from an earlier Yes/No or selection item for this condition.");
 }
 
 function rangeLimit(value: unknown, field: string) {
@@ -79,6 +97,15 @@ export function checklistResponses(body: Record<string, unknown>, items: Checkli
     } else if (item.kind === "yes_no") {
       if (typeof value !== "boolean") throw fieldError(field, "Choose Yes or No.");
       answers[key] = value;
+    } else if (item.kind === "select") {
+      if (typeof value !== "string" || !item.options?.includes(value)) throw fieldError(field, "Choose one of the listed options.");
+      answers[key] = value;
+    } else if (item.kind === "multi_select") {
+      if (!Array.isArray(value) || value.length === 0 || value.some((option) => typeof option !== "string" || !item.options?.includes(option)))
+        throw fieldError(field, "Choose valid options from the list.");
+      answers[key] = [...new Set(value)];
+    } else if (item.kind === "date") {
+      answers[key] = calendarDate(value, "Answer date");
     } else {
       const answer = validateField(field, () => str(value, "Answer", 1000, false));
       if (answer) answers[key] = answer;
