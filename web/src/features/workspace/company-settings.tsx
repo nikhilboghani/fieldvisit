@@ -71,26 +71,31 @@ function PrivacyRequests({ data, save }: { data: Workspace; save: Save }) {
   const [holdReason, setHoldReason] = useState("");
   const deletion = (data.dataRequests ?? []).find((request) => request.kind === "deletion" && (request.status === "Pending" || request.status === "Scheduled"));
   const pending = Boolean(deletion);
-  return <section className="panel settings-panel">
-    <div className="section-head"><div><h2>Data &amp; privacy</h2><p>Download your workspace data or request a controlled organization deletion review. Deletion requires exact organization-name confirmation and a seven-day waiting period.</p></div>
-      <a className="button secondary" href="/api/organization/export" download><Download size={16} />Download workspace export</a></div>
-    <Form grid={false} buttonIcon={Trash2} button={pending ? "Deletion request pending" : "Request organization deletion review"} submitDisabled={pending}
-      onSave={async (body) => { await save("/organization/data-requests", { kind: "deletion", reason: body.reason }, "POST", undefined, false); setReason(""); }}>
-      <Field name="reason" label="Deletion request reason" value={reason} required maxLength={1200} wide
-        placeholder="Explain the legal, contractual, or business reason for this request."
-        onChange={(event) => setReason(event.target.value)} disabled={pending} />
-    </Form>
-    <div className="section-head"><div><h3>Evidence preservation holds</h3><p>Place a hold on a visit to prevent automated evidence retention from removing its photos, signatures, or documents. Release the hold when the legal or contractual need ends.</p></div></div>
-    <Form grid={false} button="Place evidence preservation hold" buttonIcon={SaveIcon}
+  return <section className="panel settings-panel privacy-panel">
+    <div className="section-head"><div><h2>Data &amp; privacy</h2><p>Download a copy of your workspace data.</p></div>
+      <a className="button secondary" href="/api/organization/export" download><Download size={16} />Export workspace</a></div>
+    <details className="privacy-group">
+      <summary>Evidence preservation holds</summary>
+      <p>Keep photos, signatures and documents beyond the retention period until you release the hold.</p>
+    <Form grid={false} button="Place hold" buttonIcon={SaveIcon}
       onSave={async (body) => { await save("/organization/preservation-holds", { visit_id: Number(body.visit_id), reason: body.reason }, "POST", undefined, false); setHoldVisit(""); setHoldReason(""); }}>
       <Pick name="visit_id" label="Visit to preserve" first="Choose a visit" value={holdVisit} required
         options={data.visits.map((visit) => [String(visit.id), `#${visit.id} · ${visit.customer} · ${visit.location} · ${new Date(visit.scheduled_at).toLocaleDateString()}`] as [string, string])}
         onChange={(event) => setHoldVisit(event.target.value)} />
-      <Field name="reason" label="Preservation reason" value={holdReason} required maxLength={1200} wide placeholder="Explain the legal, contractual, or investigation reason for preserving this evidence." onChange={(event) => setHoldReason(event.target.value)} />
+      <Field name="reason" label="Preservation reason" value={holdReason} required maxLength={1200} wide placeholder="Why keep this evidence?" onChange={(event) => setHoldReason(event.target.value)} />
     </Form>
+    </details>
     {(data.preservationHolds ?? []).length > 0 && <div className="table-scroll"><table className="settings-table" role="table" aria-label="Evidence preservation holds"><thead><tr><th>Visit</th><th>Reason</th><th>Status</th><th>Placed</th><th /></tr></thead><tbody>
       {(data.preservationHolds ?? []).map((hold) => <tr key={hold.id}><td data-label="Visit">#{hold.visit_id} · {hold.customer} · {hold.location}</td><td data-label="Reason">{hold.reason}</td><td data-label="Status">{hold.status}</td><td data-label="Placed">{new Date(hold.placed_at).toLocaleString()}</td><td>{hold.status === "Active" && <button type="button" className="link-button" onClick={() => void save(`/organization/preservation-holds/${hold.id}/release`, {}, "PATCH", undefined, false)}>Release</button>}</td></tr>)}
     </tbody></table></div>}
+    <details className="privacy-group" open={pending}>
+      <summary className="danger">Organization deletion{deletion && " · " + deletion.status}</summary>
+      <p>Deletion requires confirmation of the exact organization name and a seven-day waiting period.</p>
+      {!pending && <Form grid={false} buttonIcon={Trash2} button="Request deletion review" buttonClassName="secondary danger"
+        onSave={async (body) => { await save("/organization/data-requests", { kind: "deletion", reason: body.reason }, "POST", undefined, false); setReason(""); }}>
+        <Field name="reason" label="Deletion request reason" value={reason} required maxLength={1200} wide
+          placeholder="Why delete this workspace?" onChange={(event) => setReason(event.target.value)} />
+      </Form>}
     {deletion?.status === "Pending" && <Form grid={false} button="Schedule deletion after seven days" buttonClassName="secondary danger"
       onSave={async (body) => { await save(`/organization/data-requests/${deletion.id}/schedule`, { confirmation: body.confirmation }, "POST", undefined, false); setConfirmation(""); }}>
       <Field name="confirmation" label="Type the organization name to schedule deletion" value={confirmation} required maxLength={200} placeholder={data.user.organization} onChange={(event) => setConfirmation(event.target.value)} />
@@ -102,6 +107,7 @@ function PrivacyRequests({ data, save }: { data: Workspace; save: Save }) {
         <Field name="confirmation" label="Confirm organization name to permanently delete this workspace" value={confirmation} required maxLength={200} placeholder={data.user.organization} onChange={(event) => setConfirmation(event.target.value)} />
       </Form>}
     </>}
+    </details>
     {(data.dataRequests ?? []).length > 0 && <div className="table-scroll"><table className="settings-table" role="table" aria-label="Data requests"><thead><tr><th>Request</th><th>Status</th><th>Requested by</th><th>Date</th><th /></tr></thead><tbody>
       {(data.dataRequests ?? []).map((request) => <tr key={request.id}><td data-label="Request">{request.kind === "deletion" ? "Organization deletion" : "Data export"}</td><td data-label="Status">{request.status}</td><td data-label="Requested by">{request.requested_by}</td><td data-label="Date">{new Date(request.requested_at).toLocaleString()}</td><td>{request.status === "Pending" && <button type="button" className="link-button" onClick={() => void save(`/organization/data-requests/${request.id}/cancel`, {}, "PATCH", undefined, false)}>Cancel</button>}</td></tr>)}
     </tbody></table></div>}

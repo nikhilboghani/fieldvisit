@@ -31,10 +31,63 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", message => {
+        if (message.text().startsWith("FieldVisit encountered")) errors.push(message.text());
+      });
       return { page, context };
     }
 
     const { page: owner } = await signedInPage(ownerCookie);
+    await owner.goto(origin + "/dashboard");
+    const tour = owner.locator("dialog.tour-card");
+    await tour.waitFor();
+    assert.equal(await tour.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)");
+    await tour.getByText("Start tour").click();
+    await owner.waitForURL(origin + "/settings/company");
+    await owner.locator(".tour-focus").waitFor();
+    await tour.getByText("Next").click();
+    await owner.waitForURL(origin + "/settings/branches");
+    await tour.getByText("Back").click();
+    await owner.waitForURL(origin + "/settings/company");
+    await tour.getByText("Skip tour").click();
+    await owner.waitForURL(origin + "/dashboard");
+    await owner.reload();
+    await owner.getByRole("button", { name: "Guide", exact: true }).click();
+    await tour.getByText("Start tour").click();
+    const nextStep = tour.getByRole("button", { name: "Next", exact: true });
+    for (let i = 0; i < 15 && await nextStep.isVisible(); i++) {
+      await nextStep.click();
+    }
+    await owner.waitForURL(origin + "/reports");
+    await tour.getByRole("button", { name: "Finish" }).click().catch(error => {
+      assert.deepEqual(errors, []);
+      throw error;
+    });
+    await owner.waitForURL(origin + "/dashboard");
+    await owner.goto(origin + "/settings/company");
+    const privacy = owner.locator(".privacy-panel");
+    await privacy.getByText("Evidence preservation holds", { exact: true }).click();
+    await privacy.locator("summary.danger").click();
+    for (const width of [1280, 390]) {
+      await owner.setViewportSize({ width, height: 844 });
+      assert.ok(await privacy.evaluate(panel => {
+        const bounds = panel.getBoundingClientRect();
+        const profile = document.querySelector(".settings-profile").getBoundingClientRect();
+        return bounds.top - profile.bottom >= 12 &&
+          panel.querySelector(".section-head").clientHeight < 200 &&
+          [...panel.querySelectorAll("summary, .form-field, .form-actions button, a")].every(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= bounds.left + 12 && rect.right <= bounds.right - 12;
+          });
+      }), "Privacy controls need consistent insets at " + width);
+    }
+    for (const path of ["/dashboard", "/customers", "/employees", "/visit-types", "/visits", "/calendar", "/follow-ups", "/reports", "/settings/company", "/settings/branches", "/settings/team-access", "/settings/account", "/settings/billing", "/settings/visit-policies", "/settings/roles-and-permissions"]) {
+      await owner.goto(origin + path);
+      await owner.locator(".page h1").first().waitFor();
+      const overflow = await owner.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(overflow <= 1, path + " overflows mobile width by " + overflow);
+    }
+    await owner.setViewportSize({ width: 1280, height: 844 });
     await owner.goto(origin + "/settings/billing");
     await owner.getByRole("button", { name: "Manage paid subscription", exact: true }).waitFor();
     assert.equal(await owner.getByRole("button", { name: "Continue to secure checkout" }).count(), 0);
@@ -73,6 +126,12 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
       geolocation: { latitude: 19.076, longitude: 72.8777, accuracy: 12 }, permissions: ["geolocation"],
     });
     await technician.goto(origin + "/my-visits");
+    const mobileTour = technician.locator("dialog.tour-card");
+    await mobileTour.getByText("Start tour").click();
+    await technician.locator(".assignment-filters.tour-focus").waitFor();
+    assert.ok(await mobileTour.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+    await technician.keyboard.press("Escape");
+    await mobileTour.waitFor({ state: "hidden" });
     await technician.getByRole("heading", { name: "My visits" }).waitFor();
     const card = technician.locator("details.assignment-card").filter({ hasText: "Main office" })
       .filter({ has: technician.getByText("Work order " + reference, { exact: true }) });

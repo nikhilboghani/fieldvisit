@@ -328,7 +328,7 @@ function ScheduledExports() {
 }
 
 function formatReportDate(value: string, user: Workspace["user"]) {
-  return new Intl.DateTimeFormat(user.timezone, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return new Intl.DateTimeFormat("en-IN", { timeZone: user.timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 function PerformanceReport({ rows }: { rows: VisitReportRow[] }) {
   const summary = new Map<number, { name: string; total: number; completed: number; missed: number }>();

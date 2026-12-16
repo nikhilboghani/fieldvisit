@@ -91,7 +91,7 @@ export function Visits({
             value={filters.date || ""}
             onChange={(e) => setFilters({ ...filters, date: e.target.value })}
           />
-          <label className="check">
+          <label className="check" data-tour-review>
             <input
               type="checkbox"
               checked={filters.review || false}

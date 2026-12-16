@@ -37,7 +37,13 @@ const supabase =
 
 export const authConfigured = Boolean(supabase);
 export const hasOAuthCallback =
-  url.pathname === redirectUrl.pathname && (url.searchParams.has("code") || url.searchParams.has("error"));
+  url.pathname === redirectUrl.pathname &&
+  Boolean(sessionStorage.getItem(storageKey)) &&
+  (url.searchParams.has("code") || url.searchParams.has("error"));
+export const hasEmailCallback =
+  url.pathname === redirectUrl.pathname &&
+  !sessionStorage.getItem(storageKey) &&
+  url.searchParams.has("code");
 
 export function takeSignInReturn() {
   const target = sessionStorage.getItem(returnKey);
@@ -96,6 +102,28 @@ export async function finishGoogle() {
   } finally {
     sessionStorage.removeItem(storageKey);
   }
+}
+
+export async function finishEmail() {
+  if (!hasEmailCallback) return;
+  if (!supabase) throw new Error("Supabase sign-in is not configured.");
+  const code = url.searchParams.get("code");
+  if (!code) throw new Error("Email confirmation did not return a session.");
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+  if (error || !data.session)
+    throw error || new Error("Email confirmation did not return a session.");
+  try {
+    await api("/auth/email", "POST", {
+      accessToken: data.session.access_token,
+      invitation: getInvitation() || undefined,
+    });
+    clearInvitation();
+  } finally {
+    await clearSupabaseSession();
+  }
+  const cleanUrl = new URL(location.href);
+  cleanUrl.searchParams.delete("code");
+  history.replaceState(null, "", cleanUrl);
 }
 
 const emailToken = url.searchParams.get("token_hash");

@@ -259,7 +259,12 @@ export function Dashboard({
       {user.role === "owner" && data.visits.length === 0 && onNew && (
         <section className="panel first-visit-setup">
           <div className="section-head">
-            <div><h2>Set up your first visit</h2><p>{setup.filter((step) => step.done).length} of {setup.length} setup steps complete</p></div>
+            <div>
+              <h2>Set up your first visit</h2>
+            </div>
+          </div>
+          <div className="section-head first-visit-progress">
+            <div><strong>Setup progress</strong><span>{setup.filter((step) => step.done).length} of {setup.length} setup steps complete</span></div>
           </div>
           <ul>
             {setup.map((step) => <li key={step.label} data-complete={step.done}>
@@ -269,7 +274,7 @@ export function Dashboard({
           </ul>
           <div className="first-visit-action">
             <ActionButton icon={nextSetup ? ChevronRight : CalendarPlus} className="primary" onClick={nextSetup?.start ?? onNew}>
-              {nextSetup?.label ?? "Schedule first visit"}
+              {nextSetup?.label ?? "Schedule your first visit"}
             </ActionButton>
           </div>
         </section>

@@ -10,6 +10,7 @@
   --line: #e9ebf3;
   --purple: #593fe2;
   --nav: #10152a;
+  --panel-inset: 20px;
   --scrollbar-thumb: #aea2da;
   --scrollbar-track: #f4f1fb;
 }
@@ -686,6 +687,59 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .first-visit-setup {
   margin-bottom: 16px;
 }
+.guide-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  padding: 7px 8px;
+}
+.guide-button:hover { color: var(--ink); }
+dialog.tour-card {
+  width: min(460px, calc(100vw - 24px));
+  background: #fff;
+  color: var(--ink);
+  padding: clamp(16px, 4vw, 26px);
+  margin: auto;
+  max-height: calc(100dvh - 32px);
+}
+.tour-card::backdrop { background: rgb(12 17 43 / 56%); }
+.tour-card[data-step="true"] { margin-bottom: 16px; }
+.tour-card[data-step="true"]::backdrop { background: rgb(12 17 43 / 22%); }
+body:has(.tour-card[open]) { overflow: hidden; }
+.tour-focus {
+  outline: 4px solid var(--purple);
+  outline-offset: 4px;
+  border-radius: 6px;
+  scroll-margin: 20px;
+}
+.tour-card-top, .tour-actions { display: flex; align-items: center; gap: 8px; }
+.tour-card-top { justify-content: space-between; color: var(--purple); font-size: .82rem; font-weight: 700; }
+.tour-card progress { display: block; width: 100%; height: 7px; accent-color: var(--purple); }
+.tour-card h2 { margin: 14px 0 8px; outline: none; font-size: 1.35rem; }
+.tour-card p { color: #50566e; line-height: 1.55; margin: 0; }
+.tour-actions { margin-top: 22px; flex-wrap: wrap; }
+.tour-actions .link-button { margin-right: auto; }
+@media (max-width: 520px) {
+  .assignment-shell .topbar { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 4px; }
+  .assignment-shell .topbar > div:last-child { flex-wrap: wrap; }
+  .topbar .guide-button { padding-inline: 2px; }
+  .tour-actions button { padding-inline: 9px; }
+}
+.first-visit-progress span { color: var(--muted); font-size: .88rem; }
+.first-visit-progress {
+  margin: 0;
+  padding: 0 16px 10px;
+}
+.first-visit-progress div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
 .first-visit-setup ul {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
@@ -749,6 +803,11 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 }
 .primary,
 .secondary {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  text-decoration: none;
   min-height: 38px;
   padding: 8px 13px;
   font-size: 0.875rem;
@@ -920,6 +979,26 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   box-shadow: 0 1px 2px #1a225006;
   min-width: 0;
 }
+:is(.page, .settings-content > div) > .panel + .panel {
+  margin-block-start: 16px;
+}
+.panel > .form-grid,
+.panel:not(.settings-profile, .permission-editor) > .form-stack {
+  padding: 0 var(--panel-inset) var(--panel-inset);
+}
+.panel > :is(.notice, .form-error) {
+  margin: 0 var(--panel-inset) 16px;
+}
+.notice {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f5f3ff;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.notice > button { margin-inline-start: 8px; }
+.compact-panel > h3 { padding: 16px var(--panel-inset); }
+.scheduled-reports > .filters { padding-top: 0; align-items: flex-end; }
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -985,10 +1064,11 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 }
 .section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 17px 19px;
+  padding: 17px var(--panel-inset);
 }
 .section-head > div {
   min-width: 0;
@@ -1588,6 +1668,8 @@ a.text-row {
   gap: 9px;
 }
 .report-totals div {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: #f5f3ff;
   border-radius: 8px;
   padding: 10px;
@@ -1653,7 +1735,7 @@ a.text-row {
 }
 .settings-panel > .section-head {
   flex-wrap: wrap;
-  padding: 20px;
+  padding: var(--panel-inset);
 }
 .settings-panel > .section-head > div {
   flex: 1 1 240px;
@@ -1663,13 +1745,30 @@ a.text-row {
   max-width: 72ch;
   overflow-wrap: anywhere;
 }
-.settings-privacy-form,
-.settings-panel > .deletion-confirmation {
-  padding: 0 20px 20px;
+.privacy-group {
+  border-top: 1px solid var(--line);
+  padding-inline: var(--panel-inset);
 }
-.settings-panel > .form-grid {
-  padding: 0 19px 19px;
+.privacy-group summary {
+  cursor: pointer;
+  font-weight: 700;
+  padding-block: 17px;
 }
+.privacy-group summary::marker { color: currentColor; }
+.privacy-group > p {
+  max-width: 72ch;
+  color: var(--muted);
+  font-size: .9rem;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+.privacy-group > form {
+  max-width: 680px;
+  padding-bottom: var(--panel-inset);
+}
+.privacy-group .form-actions { justify-content: flex-start; }
+.secondary.danger { border-color: #efc9d1; }
+.secondary.danger:hover { background: #fff4f6; }
 .settings-panel > .form-grid .form-actions {
   justify-content: flex-start;
 }
@@ -1690,16 +1789,13 @@ a.text-row {
 .settings-panel .field-hint {
   overflow-wrap: anywhere;
 }
-.billing-panel > .report-totals,
+.billing-panel { padding-bottom: var(--panel-inset); }
+.billing-panel > .report-totals { padding-inline: var(--panel-inset); }
 .billing-panel > .table-scroll,
 .billing-panel > .muted,
 .billing-panel > h3 {
   min-width: 0;
-  margin-inline: 20px;
-}
-.billing-panel > .form-stack {
-  min-width: 0;
-  padding: 0 20px 20px;
+  margin-inline: var(--panel-inset);
 }
 .billing-panel > h3 {
   margin-top: 18px;
@@ -1891,6 +1987,7 @@ a.text-row {
   }
 }
 @media (max-width: 640px) {
+  :root { --panel-inset: 16px; }
   .team-role-guide {
     margin-inline: 12px;
   }
@@ -2703,6 +2800,7 @@ dialog[data-width="wide"] {
   }
   .settings-content .settings-panel > .section-head > div,
   .settings-content .billing-panel > .section-head > div {
+    flex: 0 1 auto;
     width: 100%;
   }
   .settings-content .settings-panel > .section-head > .primary,

@@ -10,6 +10,7 @@ import { Badge, Empty } from "../../dashboard";
 import { Field } from "../../forms";
 import { Pagination, rowNumber, useRemotePage } from "../../components/pagination";
 import { Notifications } from "../../components/notifications";
+import { ProductTour } from "../../components/product-tour";
 import { currentDay, errorText, formatTime } from "../../lib";
 import { VisitWork } from "./visit-work";
 import { SiteDetails } from "./site-details";
@@ -44,6 +45,7 @@ function FieldNavigation({ user, logout }: { user: SessionUser; logout: () => Pr
       <header className="topbar">
         <Brand />
         <div>
+          <ProductTour user={user} />
           {hasSection(user, "notifications") && <Notifications user={user} />}
           <Link className="settings-return" to={settingPaths.account}>My account</Link>
           <button className="secondary" onClick={() => void logout().catch((err) => setError(errorText(err)))}>Sign out</button>

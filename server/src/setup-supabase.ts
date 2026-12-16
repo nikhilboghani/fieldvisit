@@ -195,10 +195,6 @@ async function configureAuth(project: string, origin: string) {
     uri_allow_list: [...redirects].join(","),
     external_email_enabled: true,
     mailer_autoconfirm: false,
-    mailer_templates_confirmation_content:
-      '<p><a href="{{ .SiteURL }}/?token_hash={{ .TokenHash }}&amp;type=email">Confirm your FieldVisit email</a></p>',
-    mailer_templates_recovery_content:
-      '<p><a href="{{ .SiteURL }}/?token_hash={{ .TokenHash }}&amp;type=recovery">Reset your FieldVisit password</a></p>',
   };
   const googleId = process.env.GOOGLE_CLIENT_ID;
   const googleSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -215,20 +211,31 @@ async function configureAuth(project: string, origin: string) {
     smtp_pass: process.env.SMTP_PASSWORD,
     smtp_admin_email: process.env.SMTP_FROM_EMAIL,
   };
-  if (Object.values(smtp).every(Boolean))
-    Object.assign(patch, { ...smtp, smtp_sender_name: "FieldVisit" });
+  if (Object.values(smtp).every(Boolean)) {
+    Object.assign(patch, {
+      ...smtp,
+      smtp_sender_name: "FieldVisit",
+      mailer_templates_confirmation_content:
+        '<p><a href="{{ .SiteURL }}/?token_hash={{ .TokenHash }}&amp;type=email">Confirm your FieldVisit email</a></p>',
+      mailer_templates_recovery_content:
+        '<p><a href="{{ .SiteURL }}/?token_hash={{ .TokenHash }}&amp;type=recovery">Reset your FieldVisit password</a></p>',
+    });
+  }
   const result = await fetch(endpoint, {
     method: "PATCH",
     headers,
     body: JSON.stringify(patch),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!result.ok)
+  if (!result.ok) {
+    const detail = await result.text();
     throw new Error(
       "Supabase Auth settings could not be updated (HTTP " +
         result.status +
-        ").",
+        "): " +
+        detail.slice(0, 500),
     );
+  }
   console.log(
     "Configured email signup, recovery templates, and redirects in Supabase.",
   );

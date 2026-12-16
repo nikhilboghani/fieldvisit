@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import type { SessionUser, Visit, Workspace } from "@fieldvisit/contracts";
 import { hasSection } from "@fieldvisit/contracts/permissions";
-import { emailAction, finishGoogle, getInvitation, hasOAuthCallback, takeSignInReturn } from "../auth";
+import { emailAction, finishEmail, finishGoogle, getInvitation, hasEmailCallback, hasOAuthCallback, takeSignInReturn } from "../auth";
 import { ActionButton, Brand, Header } from "../components/layout";
 import { Dashboard } from "../dashboard";
 import { SignIn } from "../features/auth/sign-in";
@@ -22,6 +22,7 @@ import { Assignments } from "../features/visits/assignments";
 import { clearVisitDrafts, flushVisitActions, visitSyncEvent } from "../features/visits/visit-draft";
 import { evidenceUploadPath, flushEvidence, retryEvidenceSyncEvent, type OfflineEvidence } from "../features/visits/offline-evidence";
 import { Notifications } from "../components/notifications";
+import { ProductTour } from "../components/product-tour";
 import { Followups, Reports } from "../features/workspace/pages";
 import { WorkspaceSettings } from "../features/workspace/settings";
 import {
@@ -95,6 +96,17 @@ export function App() {
   }
   useEffect(() => {
     async function start() {
+      if (hasEmailCallback) {
+        let failure = "";
+        try { await finishEmail(); }
+        catch (err) { failure = errorText(err); }
+        await load();
+        if (failure) {
+          void go(signInPath, { replace: true, state: { returnTo: undefined } });
+          setError(failure);
+        }
+        return;
+      }
       if (!hasOAuthCallback) {
         await load();
         return;
@@ -295,7 +307,7 @@ export function App() {
       <>
         {requestedPage === "settings" ? (
           <div className="assignment-shell">
-            <header className="topbar"><Brand /><Link className="settings-return" to={pagePaths["my-visits"]}>Back to my visits</Link></header>
+            <header className="topbar"><Brand /><div><Link className="settings-return" to={pagePaths["my-visits"]}>Back to my visits</Link></div></header>
             <main className="page settings-content">
               <Header title="My account" description="Manage your profile and sign-in security." />
               {error && <p className="form-error" role="alert">{error}</p>}
@@ -414,6 +426,7 @@ export function App() {
             <strong>{pageLabels[page]}</strong>
           </div>
           <div>
+            <ProductTour user={data.user} />
             {hasSection(data.user, "notifications") && <Notifications key={data.user.id} user={data.user} />}
             <Link className="top-profile" to={settingPaths.account} aria-label="My account" title="My account">
               <span className="avatar tiny tone-0">{initials(data.user.name)}</span>
