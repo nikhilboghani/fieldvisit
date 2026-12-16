@@ -6,12 +6,13 @@ import type { SitePoint } from "./site-pin-map";
 
 export type AddressMatch = SitePoint & { label: string };
 
-export function SiteAddress({ address, searchable, change, choose, mapSearch = false }: {
+export function SiteAddress({ address, searchable, change, choose, mapSearch = false, name = "address" }: {
   address: string;
   searchable: boolean;
   change: (value: string) => void;
   choose: (match: AddressMatch) => void;
   mapSearch?: boolean;
+  name?: string;
 }) {
   const id = useId();
   const [editing, setEditing] = useState(false);
@@ -52,7 +53,7 @@ export function SiteAddress({ address, searchable, change, choose, mapSearch = f
 
   return <div className="site-address wide">
     {searchable ? <>
-      <Field label={label} name={mapSearch ? undefined : "address"} required={!mapSearch} maxLength={500} autoComplete="off"
+      <Field label={label} name={mapSearch ? undefined : name} required={!mapSearch} maxLength={500} autoComplete="off"
         hint="Type an address, business name, or landmark to see matches."
         placeholder={placeholder}
         role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0}
@@ -95,7 +96,7 @@ export function SiteAddress({ address, searchable, change, choose, mapSearch = f
       onChange={(event) => change(event.target.value)}
       onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
     : <Field label={label} hint="Include the city and postal code so technicians can get directions.">
-      <textarea name="address" rows={2} required maxLength={500}
+      <textarea name={name} rows={2} required maxLength={500}
         placeholder={placeholder} value={address}
         onChange={(event) => change(event.target.value)} />
     </Field>}

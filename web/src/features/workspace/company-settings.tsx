@@ -181,7 +181,7 @@ function CompanyEditor({ baseline, user, save, tab, setTab }: {
           </div>
         </>}
       </div> : <dl className="settings-profile-values">
-        {fields.map(({ name, label }) => <div key={name}><dt>{label}</dt><dd>{baseline[name] || "Not set"}</dd></div>)}
+        {fields.map(({ name, label, wide }) => <div key={name} className={wide ? "wide" : undefined}><dt>{label}</dt><dd>{baseline[name] || "Not set"}</dd></div>)}
       </dl>}
     </section>
   ));

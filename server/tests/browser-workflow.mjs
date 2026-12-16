@@ -65,6 +65,36 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
     });
     await owner.waitForURL(origin + "/dashboard");
     await owner.goto(origin + "/settings/company");
+    async function checkGrid(grid, columns) {
+      await grid.waitFor();
+      const layout = await grid.evaluate(node => {
+        const container = node.closest("dialog") ?? node;
+        const bounds = node.getBoundingClientRect();
+        return {
+          columns: getComputedStyle(node).gridTemplateColumns.split(" ").length,
+          overflow: container.scrollWidth - container.clientWidth,
+          clipped: [...node.querySelectorAll(".form-field")].some(field => {
+            const rect = field.getBoundingClientRect();
+            return !rect.width || !rect.height || rect.left < bounds.left - 1 || rect.right > bounds.right + 1;
+          }),
+        };
+      });
+      assert.equal(layout.columns, columns, grid.toString());
+      assert.ok(layout.overflow <= 1, grid.toString() + " overflows");
+      assert.equal(layout.clipped, false, grid.toString());
+    }
+    const profileGrid = owner.locator(".settings-profile-group:visible .form-grid");
+    for (const [width, count] of [[1536, 4], [1024, 2], [390, 1]]) {
+      await owner.setViewportSize({ width, height: 844 });
+      await checkGrid(profileGrid, count);
+      assert.deepEqual(await profileGrid.locator("input:visible").evaluateAll(inputs => inputs.map(input => input.name)),
+        ["name", "legal_name", "industry", "timezone"]);
+    }
+    await owner.setViewportSize({ width: 1536, height: 844 });
+    for (const [tab, count] of [["Contacts", 3], ["Address", 4], ["Registration", 2], ["Identity", 4]]) {
+      await owner.getByRole("tab", { name: tab }).click();
+      await checkGrid(profileGrid, count);
+    }
     const privacy = owner.locator(".privacy-panel");
     await privacy.getByText("Evidence preservation holds", { exact: true }).click();
     await privacy.locator("summary.danger").click();
@@ -88,6 +118,16 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
       assert.ok(overflow <= 1, path + " overflows mobile width by " + overflow);
     }
     await owner.setViewportSize({ width: 1280, height: 844 });
+    for (const [path, count] of [["customers", 4], ["employees", 3], ["visit-types", 3]]) {
+      await owner.goto(origin + "/" + path);
+      await owner.locator(".page-title .primary").click();
+      const grid = owner.locator("dialog[open] .modal-content > form");
+      await checkGrid(grid, count);
+      await owner.setViewportSize({ width: 390, height: 844 });
+      await checkGrid(grid, 1);
+      await owner.keyboard.press("Escape");
+      await owner.setViewportSize({ width: 1280, height: 844 });
+    }
     await owner.goto(origin + "/settings/billing");
     await owner.getByRole("button", { name: "Manage paid subscription", exact: true }).waitFor();
     assert.equal(await owner.getByRole("button", { name: "Continue to secure checkout" }).count(), 0);
@@ -106,6 +146,32 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
     await owner.goto(origin + "/visits");
     await owner.getByRole("button", { name: "New visit", exact: true }).click();
     const scheduler = owner.getByRole("dialog", { name: "Schedule a visit" });
+    const additional = scheduler.getByRole("group", { name: "Additional employees (optional)" });
+    await scheduler.getByRole("button", { name: "Add customer", exact: true }).click();
+    const customerForm = owner.getByRole("dialog", { name: "Add customer", exact: true });
+    await customerForm.locator('input[name="name"]').fill("Two site company");
+    for (const [i, name] of ["West office", "Temporary", "East office"].entries()) {
+      await customerForm.getByRole("button", { name: i ? "Add another location" : "Add location" }).click();
+      await customerForm.locator(`[name="locations.${i}.name"]`).fill(name);
+      await customerForm.locator(`[name="locations.${i}.address"]`).fill(name + " Road");
+    }
+    await customerForm.getByRole("button", { name: "Remove location 2" }).click();
+    assert.equal(await customerForm.locator('[name="locations.1.name"]').inputValue(), "East office");
+    assert.equal(await customerForm.locator('[name="locations.1.address"]').inputValue(), "East office Road");
+    await owner.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await customerForm.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+    await customerForm.getByRole("button", { name: "Save customer" }).click();
+    await customerForm.waitFor({ state: "hidden" });
+    const sitePicker = scheduler.getByRole("combobox", { name: "Location", exact: true });
+    assert.match(await sitePicker.innerText(), /West office/);
+    await sitePicker.click();
+    await scheduler.getByRole("option", { name: "East office" }).click();
+    for (const [width, columns] of [[390, 1], [800, 2], [1280, 4]]) {
+      await owner.setViewportSize({ width, height: 844 });
+      await checkGrid(scheduler.locator("form"), columns);
+      assert.ok(await additional.isVisible());
+      assert.ok(await scheduler.getByLabel("Work order or ticket reference (optional)").isVisible());
+    }
     for (const [label, option] of [
       ["Customer", /^Factory/], ["Location", /^Main office$/],
       ["Assigned employee", /^Browser Technician$/], ["Visit type", /^Workspace default timing$/],
@@ -113,6 +179,7 @@ export async function verifyBrowserWorkflow({ createApp, config, ownerCookie, te
       await scheduler.getByRole("combobox", { name: label, exact: true }).click();
       await scheduler.getByRole("option", { name: option }).click();
     }
+    assert.ok(await additional.isVisible());
     await scheduler.getByLabel(/^Arrival time/).fill("2027-04-05T03:00");
     await scheduler.getByRole("checkbox", { name: "Repeat this visit" }).check();
     await scheduler.getByLabel("Total visits (including the first)").fill("2");

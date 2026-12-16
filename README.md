@@ -98,6 +98,8 @@ Apply the technician access migration before running the updated API. In **Emplo
 
 ### Run a visit from scheduling to approval
 
+In **Add customer**, choose **Add location** to enter a service address. Use **Add another location** for additional sites, then **Save customer** to save them together. You can also save a customer without any sites. When creating a customer from the scheduler, the first new site is selected automatically and you can switch to another before scheduling.
+
 1. In **Employees**, invite a field employee. If you run visits yourself, select **Add myself** in the employee form to use your existing workspace sign-in.
 2. In **Customers**, choose **Add location** and enter a name. Search in the street address field or select **Find entrance on map** and use the search box above the map. Selecting a result fills the address and moves the map to the result. Confirm or adjust the entrance before saving. Local development can search through the rate-limited Photon demo without a key. Set `GEOAPIFY_API_KEY` in the API environment for production address suggestions. Manual addresses, map picks, and shared map links are also supported. You can add a location from **Schedule a visit**. If the pin stays unset, review the technician’s first-arrival suggestion in **Visits → Needs review**.
 3. In **My visits**, the field employee opens the assignment, allows GPS, checks in, and can record when work starts. If GPS cannot verify the reading, they can record a reason for manager review. Checkout records a second location reading. Checklist answers and notes can be restored in the same browser tab if saving is interrupted.

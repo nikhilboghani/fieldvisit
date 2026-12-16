@@ -228,6 +228,16 @@ try {
     body: { name: "Invalid phone", branch_id: branch, phone: "12345" }, status: 400,
   });
   assert.ok(shortPhone.fields.phone);
+  const invalidSites = await request("/customers", {
+    body: { name: "Rollback customer", branch_id: branch, locations: [
+      { name: "Rollback site", address: "First street" },
+      { name: "Bad site", address: "Second street", radius: 2 },
+    ] }, status: 400,
+  });
+  assert.ok(invalidSites.data.fields["locations.1.radius"]);
+  const afterRollback = (await request("/workspace")).data;
+  assert.ok(!afterRollback.customers.some(row => row.name === "Rollback customer"));
+  assert.ok(!afterRollback.locations.some(row => row.name === "Rollback site"));
   const { data: duplicateCode } = await request("/employees", {
     body: { name: "Another technician", branch_id: secondary.id, employee_code: "TECH-014" }, status: 409,
   });

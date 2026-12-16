@@ -26,7 +26,7 @@ function walkthrough(user: SessionUser): Step[] {
     if (canOpenSetting(user, "team"))
       add("Invite your team", "Use Invite team member to add a manager or give an existing field employee access. Share the link with the person you invited.", settingPaths.team, ".settings-content .section-head .primary");
     if (hasSection(user, "customers", "add"))
-      add("Add a customer and site", "Save the customer in the technician’s branch. Then choose Add location and enter the address where the work happens.", pagePaths.customers, action);
+      add("Add a customer and site", "Choose the technician’s branch in Add customer. Use Add location to enter one or more service addresses before saving.", pagePaths.customers, action);
     if (hasSection(user, "workflows", "add"))
       add("Define the work", "Create a visit type such as Site inspection. Add the checklist and decide whether photos or a signature are required.", pagePaths.workflows, action);
     if (canOpenPage(user, "visits")) {

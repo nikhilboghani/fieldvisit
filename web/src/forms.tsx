@@ -81,7 +81,7 @@ export function Modal({
   title: string;
   children: ReactNode;
   close: Close;
-  width?: "wide";
+  width?: "wide" | "form";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -144,7 +144,7 @@ export function Field({
   const field = isValidElement<InputHTMLAttributes<HTMLInputElement>>(children) ? children : null;
   const control = field?.props ?? props;
   const name = props.name || field?.props.name;
-  const required = Boolean(name && form.requiredFields.has(name));
+  const required = Boolean(name && (form.requiredFields.has(name) || control.required));
   const error = inlineError ?? (name ? form.errors[name] : undefined);
   const describedBy = [control["aria-describedby"], hint && hintId, error && errorId].filter(Boolean).join(" ");
   const aria = {
@@ -259,6 +259,7 @@ export function Form({
   buttonClassName,
   submitDisabled = false,
   grid = true,
+  columns,
   actionBar,
   onInvalidField,
 }: {
@@ -270,6 +271,7 @@ export function Form({
   buttonClassName?: string;
   submitDisabled?: boolean;
   grid?: boolean;
+  columns?: 3 | 4;
   actionBar?: { status: string; dirty: boolean; discard: () => void };
   onInvalidField?: (name: string) => void;
 }) {
@@ -334,7 +336,7 @@ export function Form({
     }
   }
   return (
-    <form noValidate onSubmit={submit} className={grid ? "form-grid" : "form-stack"}
+    <form noValidate onSubmit={submit} className={grid ? "form-grid" : "form-stack"} data-columns={columns}
       onChange={(event) => {
         const control = event.target;
         const name = control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement
@@ -391,6 +393,21 @@ const nameExamples = {
   users: "e.g. Arjun Patel",
   followups: "",
 };
+function customerPayload(values: FormValues, count: number) {
+  const customer: FormValues = {};
+  const locations = Array.from({ length: count }, (): FormValues => ({}));
+  for (const [key, value] of Object.entries(values)) {
+    const match = /^locations\.(\d+)\.(\w+)$/.exec(key);
+    if (!match) customer[key] = value;
+    else locations[Number(match[1])][match[2]] = value;
+  }
+  locations.forEach((site, index) => {
+    if (site.unconfirmed_site_pin)
+      throw new ApiError(`Location ${index + 1}: confirm the selected entrance or discard the selection before saving.`);
+  });
+  return { ...customer, locations };
+}
+
 export function EntityForm({
   kind,
   data,
@@ -422,6 +439,9 @@ export function EntityForm({
   const [relatedVisit, setRelatedVisit] = useState(String(record.visit_id ?? ""));
   const [inviteEmployee, setInviteEmployee] = useState("");
   const addingEmployee = kind === "employees" && !edit;
+  const addingCustomer = kind === "customers" && !edit;
+  const [sites, setSites] = useState<number[]>([]);
+  const nextSite = useRef(0);
   const technician = kind === "users" && role === "technician";
   const branchOptions = availableBranches(data);
   const reportingManagers = data.users
@@ -430,11 +450,13 @@ export function EntityForm({
   const [branchId, setBranchId] = useState(String(shortcut?.fixedBranch ?? record.branch_id ?? branchOptions[0]?.id ?? ""));
   const canCreateVisit = hasSection(data.user, "visits", "add") &&
     (["customers", "employees", "workflows"] as const).every((section) => hasSection(data.user, section));
-  const button = edit ? "Save changes" : "Add " + label;
+  const button = edit ? "Save changes" : addingCustomer ? "Save customer" : "Add " + label;
   return (
     <>
-    <Modal title={(edit ? "Edit " : "Add ") + label} close={close}>
+    <Modal title={(edit ? "Edit " : "Add ") + label} close={close}
+      width={["customers", "employees", "workflows"].includes(kind) ? "form" : undefined}>
       <Form
+        columns={kind === "customers" ? 4 : kind === "employees" || kind === "workflows" ? 3 : undefined}
         close={close}
         button={self ? "Add myself" : invite ? "Add employee and create link" : button}
         buttonIcon={edit ? SaveIcon : Plus}
@@ -442,7 +464,7 @@ export function EntityForm({
           return save(
             "/" + kind + (edit ? "/" + record.id : ""),
             {
-              ...(kind === "workflows" ? Object.fromEntries(Object.entries(body).filter(([name]) => !name.startsWith("checklist_"))) : body),
+              ...(addingCustomer ? customerPayload(body, sites.length) : kind === "workflows" ? Object.fromEntries(Object.entries(body).filter(([name]) => !name.startsWith("checklist_"))) : body),
               ...(self && { self: true }),
               ...(shortcut?.fixedBranch !== undefined && { branch_id: shortcut.fixedBranch }),
               ...(addingEmployee && invite && !self && { invite: true }),
@@ -508,7 +530,6 @@ export function EntityForm({
             defaultValue={self ? data.user.name : record.name}
             maxLength={150}
             required
-            wide={kind === "workflows"}
           />
         )}
         {!technician && ["customers", "employees", "users"].includes(kind) && (
@@ -601,6 +622,24 @@ export function EntityForm({
             />}
           </>
         )}
+        {addingCustomer && <section className="customer-sites wide" aria-label="Customer locations">
+          <div>
+            <h3>Site locations (optional)</h3>
+            <p className="field-hint">Add a service address now or save the customer and add locations later.</p>
+          </div>
+          {sites.map((key, index) => (
+            <fieldset key={key} className="form-grid">
+              <legend>Location {index + 1}</legend>
+              <LocationFields data={data} record={{}} prefix={`locations.${index}.`} fullName={false} />
+              <button type="button" className="link-button danger wide" onClick={() => setSites(sites.filter(id => id !== key))}>
+                Remove location {index + 1}
+              </button>
+            </fieldset>
+          ))}
+          <ActionButton icon={Plus} onClick={() => setSites([...sites, nextSite.current++])}>
+            {sites.length ? "Add another location" : "Add location"}
+          </ActionButton>
+        </section>}
         {addingEmployee && !self && !shortcut && (
           <label className="check wide">
             <input
@@ -637,25 +676,29 @@ export function EntityForm({
             />
             <Pick label="Default priority" name="default_priority" options={["Low", "Normal", "High", "Urgent"]}
               defaultValue={record.default_priority || "Normal"} />
-            <Field label="Description" wide>
-              <textarea name="description" rows={2} placeholder="e.g. Inspect the unit and record its operating condition." maxLength={1000} defaultValue={record.description} />
+            <div className="form-grid wide">
+            <Field label="Description">
+              <textarea name="description" rows={3} placeholder="e.g. Inspect the unit and record its operating condition." maxLength={1000} defaultValue={record.description} />
             </Field>
-            <Field label="Default visit instructions" wide>
+            <Field label="Default visit instructions">
               <textarea name="default_instructions" placeholder="e.g. Bring the pressure gauge and check in with the site supervisor."
                 maxLength={4000} rows={3} defaultValue={record.default_instructions} />
             </Field>
+            </div>
             <ChecklistEditor items={checklistItems} change={(items) => {
               setChecklistItems(items);
               setChecklistChanged(true);
             }} />
-            <label className="check wide">
+            <div className="form-grid wide">
+            <label className="check">
               <input type="checkbox" name="requires_photo" defaultChecked={record.requires_photo} />
               Require a visit photo before submission
             </label>
-            <label className="check wide">
+            <label className="check">
               <input type="checkbox" name="requires_signature" defaultChecked={record.requires_signature} />
               Require a customer signature or an acknowledgement exception
             </label>
+            </div>
           </>
         )}
         {kind === "users" && (
@@ -700,23 +743,16 @@ export function EntityForm({
     </>
   );
 }
-export function LocationForm({ data, record, close, save, button, inlineSave }: {
+function LocationFields({ data, record, prefix = "", fullName }: {
   data: Workspace;
   record: Editable;
-  close: Close;
-  save: (body: FormValues) => Promise<void>;
-  button?: string;
-  inlineSave?: Save;
+  prefix?: string;
+  fullName: boolean;
 }) {
   const edit = Boolean(record.id);
   const fieldAction = edit ? "edit" : "add";
   const show = (field: FieldKey) => hasField(data.user, field, edit ? "view" : "add");
   const change = (field: FieldKey) => hasField(data.user, field, fieldAction);
-  const customer = data.customers.find((item) => item.id === record.customer_id);
-  const [customerId, setCustomerId] = useState("");
-  const [addCustomer, setAddCustomer] = useState(false);
-  const branch = data.branches.find((item) => item.id === customer?.branch_id);
-  const customerDetails = [customer?.customer_code, branch?.name].filter(Boolean).join(" · ");
   const [address, setAddress] = useState(record.address ?? "");
   const [pinDraft, setPinDraft] = useState<SitePinDraft>();
   const [radius, setRadius] = useState(String(record.radius || data.defaults?.default_geofence_radius || 100));
@@ -727,7 +763,57 @@ export function LocationForm({ data, record, close, save, button, inlineSave }: 
     setAddress(label);
     setPinDraft({ point: { latitude, longitude }, focus: true });
   }
+  return <>
+    <Field label="Location name" name={prefix + "name"} placeholder="e.g. Andheri warehouse" maxLength={150} required wide={fullName}
+      defaultValue={record.name} hint="Use a name your team will recognize when scheduling a visit." />
+    <SiteAddress name={prefix + "address"} address={address} searchable={searchable}
+      change={(value) => { setAddress(value); setPinDraft(undefined); }}
+      choose={chooseAddress} />
+    {show("siteGeofence") && <SitePinPicker prefix={prefix} address={address} initialAddress={record.address} initial={pin}
+      radius={Number(radius)} editable={change("siteGeofence")} draft={pinDraft} onDraftChange={setPinDraft}
+      searchable={searchable} chooseAddress={chooseAddress} />}
+    <details className="location-disclosure wide">
+      <summary><span>Help technicians find the site</span><span>Contact, opening hours and arrival instructions</span></summary>
+      <div className="form-grid">
+        {show("siteContact") && <Field label="On-site contact" name={prefix + "site_contact_name"} maxLength={150}
+          placeholder="e.g. Neha Shah" defaultValue={record.site_contact_name} disabled={!change("siteContact")} />}
+        {show("sitePhone") && <PhoneField label="On-site phone" name={prefix + "site_contact_phone"}
+          defaultValue={record.site_contact_phone} disabled={!change("sitePhone")} />}
+        <Field label="Opening hours" name={prefix + "operating_hours"} maxLength={300}
+          placeholder="e.g. Mon–Fri, 9 am–5 pm" defaultValue={record.operating_hours} wide />
+        <Field label="Arrival instructions" wide>
+          <textarea name={prefix + "arrival_instructions"} rows={2} maxLength={1500} defaultValue={record.arrival_instructions}
+            placeholder="e.g. Enter through Gate 2 and sign in at reception." />
+        </Field>
+      </div>
+    </details>
+    {(edit || show("siteGeofence")) && <details className="location-disclosure wide">
+      <summary><span>Location settings</span><span>{edit ? "Availability and check-in distance" : "Check-in distance"}</span></summary>
+      <div className="form-grid">
+        {edit && <Pick label="Availability" name={prefix + "status"} defaultValue={record.status || "Active"}
+          options={[["Active", "Active — can schedule visits"], ["Inactive", "Inactive — hide from scheduling"]]} />}
+        {show("siteGeofence") && <Field label="Check-in distance (metres)" name={prefix + "radius"} type="number" min="5" max="5000"
+          value={radius} onChange={(event) => setRadius(event.target.value)} disabled={!change("siteGeofence")} required
+          hint="How far from the saved entrance a technician can check in." />}
+      </div>
+    </details>}
+  </>;
+}
 
+export function LocationForm({ data, record, close, save, button, inlineSave }: {
+  data: Workspace;
+  record: Editable;
+  close: Close;
+  save: (body: FormValues) => Promise<void>;
+  button?: string;
+  inlineSave?: Save;
+}) {
+  const edit = Boolean(record.id);
+  const customer = data.customers.find((item) => item.id === record.customer_id);
+  const [customerId, setCustomerId] = useState("");
+  const [addCustomer, setAddCustomer] = useState(false);
+  const branch = data.branches.find((item) => item.id === customer?.branch_id);
+  const customerDetails = [customer?.customer_code, branch?.name].filter(Boolean).join(" · ");
   return (
     <>
     <Modal title={edit ? "Edit location" : "Add location"} close={close}>
@@ -737,50 +823,18 @@ export function LocationForm({ data, record, close, save, button, inlineSave }: 
       <Form close={close} button={button ?? (edit ? "Save changes" : "Save location")} buttonIcon={edit ? SaveIcon : Plus}
         onSave={(body) => {
           if (body.unconfirmed_site_pin) throw new ApiError("Confirm the selected entrance or discard the selection before saving.");
-          return save({ ...body, address });
+          return save(body);
         }}>
         {customer
           ? <input type="hidden" name="customer_id" value={customer.id} />
-          : <Pick label="Customer" name="customer_id" first="Select a customer" required wide value={customerId}
+          : <Pick label="Customer" name="customer_id" first="Select a customer" required value={customerId}
             onChange={(event) => setCustomerId(event.target.value)}
             add={inlineSave && hasSection(data.user, "customers", "add") ? {
               label: "Add customer", onClick: () => setAddCustomer(true),
             } : undefined}
             options={data.customers.map((item) =>
               [item.id, item.customer_code ? `${item.name} · ${item.customer_code}` : item.name])} />}
-        <Field label="Location name" name="name" placeholder="e.g. Andheri warehouse" maxLength={150} required wide
-          defaultValue={record.name} hint="Use a name your team will recognize when scheduling a visit." />
-        <SiteAddress address={address} searchable={searchable}
-          change={(value) => { setAddress(value); setPinDraft(undefined); }}
-          choose={chooseAddress} />
-        {show("siteGeofence") && <SitePinPicker address={address} initialAddress={record.address} initial={pin}
-          radius={Number(radius)} editable={change("siteGeofence")} draft={pinDraft} onDraftChange={setPinDraft}
-          searchable={searchable} chooseAddress={chooseAddress} />}
-        <details className="location-disclosure wide">
-          <summary><span>Help technicians find the site</span><span>Contact, opening hours and arrival instructions</span></summary>
-          <div className="form-grid">
-            {show("siteContact") && <Field label="On-site contact" name="site_contact_name" maxLength={150}
-              placeholder="e.g. Neha Shah" defaultValue={record.site_contact_name} disabled={!change("siteContact")} />}
-            {show("sitePhone") && <PhoneField label="On-site phone" name="site_contact_phone"
-              defaultValue={record.site_contact_phone} disabled={!change("sitePhone")} />}
-            <Field label="Opening hours" name="operating_hours" maxLength={300}
-              placeholder="e.g. Mon–Fri, 9 am–5 pm" defaultValue={record.operating_hours} wide />
-            <Field label="Arrival instructions" wide>
-              <textarea name="arrival_instructions" rows={2} maxLength={1500} defaultValue={record.arrival_instructions}
-                placeholder="e.g. Enter through Gate 2 and sign in at reception." />
-            </Field>
-          </div>
-        </details>
-        {(edit || show("siteGeofence")) && <details className="location-disclosure wide">
-          <summary><span>Location settings</span><span>{edit ? "Availability and check-in distance" : "Check-in distance"}</span></summary>
-          <div className="form-grid">
-            {edit && <Pick label="Availability" name="status" defaultValue={record.status || "Active"}
-              options={[["Active", "Active — can schedule visits"], ["Inactive", "Inactive — hide from scheduling"]]} />}
-            {show("siteGeofence") && <Field label="Check-in distance (metres)" name="radius" type="number" min="5" max="5000"
-              value={radius} onChange={(event) => setRadius(event.target.value)} disabled={!change("siteGeofence")} required
-              hint="How far from the saved entrance a technician can check in." />}
-          </div>
-        </details>}
+        <LocationFields data={data} record={record} fullName={Boolean(customer)} />
       </Form>
     </Modal>
     {addCustomer && inlineSave && <DirectoryShortcutForm data={data} save={inlineSave} close={() => setAddCustomer(false)}
@@ -869,9 +923,10 @@ export function VisitForm({
   }
   return (
     <>
-      <Modal title={returnFrom ? "Schedule a return visit" : "Schedule a visit"} close={close} width="wide">
+      <Modal title={returnFrom ? "Schedule a return visit" : "Schedule a visit"} close={close} width="form">
         {missing.length > 0 && <p className="schedule-setup">Before you can schedule this visit, add {missing.join(", ")}.</p>}
         <Form
+          columns={4}
           close={close}
           button={returnFrom ? "Schedule return visit" : "Schedule visit"}
           buttonIcon={CalendarPlus}
@@ -898,7 +953,12 @@ export function VisitForm({
             value={customerId}
             onChange={(e) => selectCustomer(e.target.value)}
             add={canAddLocation && !returnFrom ? { label: "Add customer", onClick: () => setNested({
-              kind: "customers", select: (id) => selectCustomer(String(id)),
+              kind: "customers", select: (id, snapshot) => {
+                selectCustomer(String(id));
+                const first = snapshot?.locations.filter(site => site.customer_id === id && site.status === "Active")
+                  .sort((a, b) => a.id - b.id)[0];
+                if (first) setLocation(String(first.id));
+              },
             }) } : undefined}
             required
             disabled={Boolean(returnFrom)}
@@ -924,15 +984,6 @@ export function VisitForm({
               kind: "employees", fixedBranch: customer.branch_id, select: (id) => setEmployee(String(id)),
             }) } : undefined}
           />
-          {!returnFrom && <fieldset className="wide">
-            <legend>Additional employees (optional)</legend>
-            <p className="field-hint">Co-assignees can open this visit and coordinate with the primary employee. Select only people authorized for this branch.</p>
-            {availableEmployees.filter((employee) => String(employee.id) !== employeeId).map((employee) => <label className="check" key={employee.id}>
-              <input type="checkbox" checked={additionalEmployeeIds.includes(employee.id)} disabled={!customer || additionalEmployeeIds.length >= 5 && !additionalEmployeeIds.includes(employee.id)}
-                onChange={(event) => setAdditionalEmployeeIds((current) => event.target.checked ? [...current, employee.id] : current.filter((id) => id !== employee.id))} />
-              {employee.name}
-            </label>)}
-          </fieldset>}
           <Pick
             label="Visit type"
             name="workflow_id"
@@ -945,6 +996,17 @@ export function VisitForm({
             }) } : undefined}
             required
           />
+          {!returnFrom && <fieldset className="settings-working-days wide">
+            <legend>Additional employees (optional)</legend>
+            <p className="field-hint">Co-assignees can open this visit and coordinate with the primary employee. Select only people authorized for this branch.</p>
+            <div>
+              {availableEmployees.filter((employee) => String(employee.id) !== employeeId).map((employee) => <label className="check" key={employee.id}>
+                <input type="checkbox" checked={additionalEmployeeIds.includes(employee.id)} disabled={!customer || additionalEmployeeIds.length >= 5 && !additionalEmployeeIds.includes(employee.id)}
+                  onChange={(event) => setAdditionalEmployeeIds((current) => event.target.checked ? [...current, employee.id] : current.filter((id) => id !== employee.id))} />
+                {employee.name}
+              </label>)}
+            </div>
+          </fieldset>}
           <Field
             label={"Arrival time (" + tz(data.user) + ")"}
             name="scheduled_at"

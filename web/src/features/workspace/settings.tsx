@@ -43,7 +43,7 @@ function WorkspaceDefaultsForm({ data, save }: { data: Workspace; save: Save }) 
     <div className="section-head">
       <div><h2>Workspace defaults</h2><p>Set defaults for new visit types and customer sites.</p></div>
     </div>
-    <Form button="Save workspace defaults" buttonIcon={SaveIcon} onSave={(body) => {
+    <Form columns={4} button="Save workspace defaults" buttonIcon={SaveIcon} onSave={(body) => {
       const days = weekdays.filter(([day]) => body[day] === "on").map(([day]) => day);
       if (!days.length) throw new Error("Select at least one working day.");
       const {

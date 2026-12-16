@@ -10,8 +10,9 @@ import type { SitePoint } from "./site-pin-map";
 const Map = lazy(() => import("./site-pin-map"));
 export type SitePinDraft = { point: SitePoint; focus?: boolean };
 
-export function SitePinPicker({ address, initialAddress, initial, editable, radius, draft, onDraftChange, searchable, chooseAddress }: {
+export function SitePinPicker({ prefix = "", address, initialAddress, initial, editable, radius, draft, onDraftChange, searchable, chooseAddress }: {
   address: string;
+  prefix?: string;
   initialAddress?: string;
   initial?: SitePoint;
   editable: boolean;
@@ -68,10 +69,10 @@ export function SitePinPicker({ address, initialAddress, initial, editable, radi
         }}>{open ? "Close pin tools" : pin ? (editable ? "Review pin" : "View pin") : "Find entrance on map"}</ActionButton>}
       </div>
       {editable && changed && <>
-        <input name="latitude" type="hidden" value={pin?.latitude ?? ""} />
-        <input name="longitude" type="hidden" value={pin?.longitude ?? ""} />
+        <input name={prefix + "latitude"} type="hidden" value={pin?.latitude ?? ""} />
+        <input name={prefix + "longitude"} type="hidden" value={pin?.longitude ?? ""} />
       </>}
-      {draft && <input name="unconfirmed_site_pin" type="hidden" value="true" />}
+      {draft && <input name={prefix + "unconfirmed_site_pin"} type="hidden" value="true" />}
       {open && <>
         {editable && <>
           <div className="site-pin-actions" role="group" aria-label="Ways to find the entrance">

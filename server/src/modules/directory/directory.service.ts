@@ -142,7 +142,7 @@ export async function save(
         const priorCustomer = prior as DirectoryRows["customers"] | undefined;
         const customer_code = body.customer_code === undefined ? priorCustomer?.customer_code ?? null
           : directoryCode(body.customer_code, "customer_code", "Customer code");
-        return records.save(
+        const customer = await records.save(
           db,
           user,
           {
@@ -156,6 +156,28 @@ export async function save(
           },
           id,
         ).catch((error: unknown) => duplicateCode(error, "customer_code", "customer", customer_code));
+        if (body.locations === undefined) return customer;
+        if (id !== undefined || !Array.isArray(body.locations))
+          throw new HttpError(400, "Supply a list of locations when creating a customer.");
+        const locationIds: number[] = [];
+        for (const [index, site] of body.locations.entries()) {
+          if (!site || typeof site !== "object" || Array.isArray(site))
+            throw new HttpError(400, `Location ${index + 1} is invalid.`);
+          requireSection(user, directorySections.locations, "add");
+          assertEditableFields(user, "locations", site, "add");
+          try {
+            const siteName = validateField("name", () => str(site.name, "Location name"));
+            const location = await saveLocation(db, user, site, customer.id, siteName);
+            locationIds.push(location.id);
+          } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            const fields = Object.fromEntries(Object.entries(error.fields ?? {}).map(
+              ([key, message]) => [`locations.${index}.${key}`, message],
+            ));
+            throw new HttpError(error.status, `Location ${index + 1}: ${error.message}`, fields);
+          }
+        }
+        return { ...customer, locationIds };
       }
       case "locations": {
         const prior = previous as DirectoryRows["locations"] | undefined;
@@ -172,33 +194,7 @@ export async function save(
             400,
             "A location cannot move to a different customer.",
           );
-        const latitude = validateField("latitude", () => coordinate(body.latitude === undefined ? prior?.latitude : body.latitude, 90, "Latitude"));
-        const longitude = validateField("longitude", () => coordinate(body.longitude === undefined ? prior?.longitude : body.longitude, 180, "Longitude"));
-        if ((latitude === null) !== (longitude === null))
-          throw fieldError(latitude === null ? "latitude" : "longitude", "Enter both latitude and longitude.");
-        return records.save(
-          db,
-          user,
-          {
-            kind,
-            data: {
-              name,
-              customer_id: customer.id,
-              address: validateField("address", () => str(body.address, "Address", 500)),
-              site_contact_name: validateField("site_contact_name", () => str(body.site_contact_name ?? prior?.site_contact_name, "Site contact name", 150, false)),
-              site_contact_phone: validateField("site_contact_phone", () => phoneNumber(body.site_contact_phone ?? prior?.site_contact_phone, prior?.site_contact_phone)),
-              arrival_instructions: validateField("arrival_instructions", () => str(body.arrival_instructions ?? prior?.arrival_instructions, "Arrival instructions", 1500, false)),
-              operating_hours: validateField("operating_hours", () => str(body.operating_hours ?? prior?.operating_hours, "Operating hours", 300, false)),
-              status: validateField("status", () => choose(body.status ?? prior?.status ?? "Active", ["Active", "Inactive"] as const, "Site status")),
-              latitude,
-              longitude,
-              radius: body.radius == null
-                ? prior?.radius ?? (await workspaceDefaults(db, user.org_id)).default_geofence_radius
-                : validateField("radius", () => int(body.radius, "Geofence radius", 5, 5000)),
-            },
-          },
-          id,
-        );
+        return saveLocation(db, user, body, customer.id, name, prior, id);
       }
       case "workflows": {
         const prior = previous as DirectoryRows["workflows"] | undefined;
@@ -229,6 +225,39 @@ export async function save(
       }
     }
   }, user.org_id);
+}
+
+async function saveLocation(
+  db: Database, user: User, body: Record<string, unknown>, customerId: number,
+  name: string, prior?: DirectoryRows["locations"], id?: number,
+) {
+  const latitude = validateField("latitude", () => coordinate(body.latitude === undefined ? prior?.latitude : body.latitude, 90, "Latitude"));
+  const longitude = validateField("longitude", () => coordinate(body.longitude === undefined ? prior?.longitude : body.longitude, 180, "Longitude"));
+  if ((latitude === null) !== (longitude === null))
+    throw fieldError(latitude === null ? "latitude" : "longitude", "Enter both latitude and longitude.");
+  return records.save(
+    db,
+    user,
+    {
+      kind: "locations",
+      data: {
+        name,
+        customer_id: customerId,
+        address: validateField("address", () => str(body.address, "Address", 500)),
+        site_contact_name: validateField("site_contact_name", () => str(body.site_contact_name ?? prior?.site_contact_name, "Site contact name", 150, false)),
+        site_contact_phone: validateField("site_contact_phone", () => phoneNumber(body.site_contact_phone ?? prior?.site_contact_phone, prior?.site_contact_phone)),
+        arrival_instructions: validateField("arrival_instructions", () => str(body.arrival_instructions ?? prior?.arrival_instructions, "Arrival instructions", 1500, false)),
+        operating_hours: validateField("operating_hours", () => str(body.operating_hours ?? prior?.operating_hours, "Operating hours", 300, false)),
+        status: validateField("status", () => choose(body.status ?? prior?.status ?? "Active", ["Active", "Inactive"] as const, "Site status")),
+        latitude,
+        longitude,
+        radius: body.radius == null
+          ? prior?.radius ?? (await workspaceDefaults(db, user.org_id)).default_geofence_radius
+          : validateField("radius", () => int(body.radius, "Geofence radius", 5, 5000)),
+      },
+    },
+    id,
+  );
 }
 
 export function employeeHistory(user: User, id: number) {
